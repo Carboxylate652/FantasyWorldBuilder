@@ -1485,7 +1485,12 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     let (a, _) = belt_coord(&belts, lat, line, cz);
                     let a_zonal = (lat - cz).abs();
                     let wf = water_frac[i];
-                    let dry_v = dry.map_or(0.0, |d| d[m][i] as f64);
+                    let (east, north) = coarse.pos[i].east_north();
+                    let u_east = wind[i].dot(east);
+                    let poleward = wind[i].dot(north) * lat.signum();
+                    // A strong poleward low-level jet that forms in the full solve
+                    // breaks out of a rough-pass parched-ground lock-in.
+                    let dry_v = dry.map_or(0.0, |d| d[m][i] as f64) * (1.0 - 0.75 * smoothstep(0.18, 0.45, poleward));
                     // Rising air along the convergence line and in the storm
                     // belts, sinking air under the subtropical highs.
                     // The rain band lies on the equator side of a line the
@@ -1502,9 +1507,6 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // and subtropical interiors) and rises where it flows
                     // poleward on the west flank of oceanic highs (wet east
                     // sides: humid subtropical fronts and warm conveyor belts).
-                    let (east, north) = coarse.pos[i].east_north();
-                    let u_east = wind[i].dot(east);
-                    let poleward = wind[i].dot(north) * lat.signum();
                     // Tropical monsoon westerlies (cross-equatorial air turning
                     // east inside the Hadley belt), poleward subtropical flow,
                     // and moist synoptic convergence in monsoon troughs break
@@ -1554,9 +1556,9 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // continental air sinks (the far side of a monsoon trough).
                     let beyond = if a_zonal < belts.hadley {
                         let side = if line >= cz { 1.0 } else { -1.0 };
-                        // (Moist monsoon air streaming on poleward past the trough
-                        // does not sink: the Meiyu front.)
-                        let moist_poleward = (poleward / 0.2).clamp(0.0, 1.0) * smoothstep(0.2, 0.45, mar_m);
+                        // (Moist monsoon air or a strong poleward low-level jet
+                        // streaming on past the trough does not sink.)
+                        let moist_poleward = ((poleward / 0.2).clamp(0.0, 1.0) * smoothstep(0.2, 0.45, mar_m)).max(smoothstep(0.25, 0.50, poleward));
                         FAR_CAP * smoothstep(2.0, 8.0, side * (lat - line)) * (1.0 - wf) * (1.0 - smoothstep(0.25, 0.6, mar_m)) * (1.0 - moist_poleward)
                     } else {
                         0.0
@@ -1597,7 +1599,9 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // Under parched desert heat lows, strong subsidence, or cold
                     // coastal inversions, shallow excess vapour forms non-precipitating
                     // coastal stratus/fog or mixes aloft instead of dumping rain.
-                    cond_eff[i] = (1.0 - 0.55 * dry_v * (1.0 - wf)) * (1.0 - subside).powi(2) * cold_coast.powi(3);
+                    // On high plateaus, part of the low-level moist layer flows
+                    // around the massif rather than condensing intact at the summit.
+                    cond_eff[i] = (1.0 - 0.55 * dry_v * (1.0 - wf)) * (1.0 - subside).powi(2) * cold_coast.powi(3) * (-h_c[i] / 2500.0).exp();
                     // Subsiding subtropical highs entrain drier air from aloft.
                     sub_dry[i] = 1.0 - SUBSIDENCE_DRYING * pass_k * subside * (1.0 - wf);
                     sink[i] = subside;
@@ -1609,11 +1613,12 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // and vegetated (never all: the rest runs off, so rain
                     // inland needs moisture from the sea; parched deserts have
                     // little vegetation to draw on the soil).
-                    let back = (1.0 - wf) * (0.45 + 0.50 * smoothstep(0.0, 16.0, temp[i]) - 0.50 * dry_v).max(0.1);
+                    let back = (1.0 - wf) * (0.55 + 0.40 * smoothstep(-10.0, 16.0, temp[i]) - 0.50 * dry_v).max(0.1);
                     match soil_water {
                         Some(store) => {
-                            recycle[i] = 0.5 * back;
-                            soil[i] = 0.5 * back * store[m][i] * smoothstep(-5.0, 10.0, temp[i]);
+                            let s = 0.5 * smoothstep(-5.0, 10.0, temp[i]);
+                            recycle[i] = (1.0 - s) * back;
+                            soil[i] = s * back * store[m][i];
                         }
                         None => recycle[i] = back,
                     }
@@ -1642,7 +1647,8 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         // divergence from deleting moisture on east coasts or
                         // 2-D stagnation from piling dry desert air to saturation.
                         let m = mass[i].max(1e-6);
-                        let mut v = ((w[i] * stay[i] + inflow) / m) * sub_dry[i] + recycle[i] * last_rain[i];
+                        let adv_v = ((w[i] * stay[i] + inflow) / m) * sub_dry[i];
+                        let mut v = adv_v + (recycle[i] * last_rain[i]).min((sat[i] - adv_v).max(0.0));
                         // Only humid air that arrives up the slope condenses
                         // into cloud (dry air lifted slightly stays unsaturated).
                         let cond = ((inflow / m) * lift[i] * smoothstep(0.30, 0.95, v / sat[i])).min(v);
@@ -1774,9 +1780,20 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
         };
         let monthly: Vec<Vec<f64>> = (0..12).map(at).collect();
         let yearly: Vec<f64> = (0..nc).map(|i| monthly.iter().map(|v| v[i]).sum::<f64>() / 12.0).collect();
+        // Snow and winter rain stored in frozen ground are released during the
+        // thawed months rather than lost while the soil is frozen.
+        let mean_ws: Vec<f64> = (0..nc)
+            .map(|i| (0..12).map(|m| smoothstep(-5.0, 10.0, t0[m][i] as f64 - drop_c[i])).sum::<f64>() / 12.0)
+            .collect();
         // Half from the last three months, half from the year's store (deep
         // soil, snowmelt, plants that reach it).
-        (0..12).map(|m| (0..nc).map(|i| 0.5 * yearly[i] + 0.25 * monthly[m][i] + 0.15 * monthly[(m + 11) % 12][i] + 0.1 * monthly[(m + 10) % 12][i]).collect()).collect()
+        (0..12)
+            .map(|m| {
+                (0..nc)
+                    .map(|i| 0.5 * (yearly[i] / mean_ws[i].max(0.35)) + 0.25 * monthly[m][i] + 0.15 * monthly[(m + 11) % 12][i] + 0.1 * monthly[(m + 10) % 12][i])
+                    .collect()
+            })
+            .collect()
     };
     ctx.progress(0.44, "Re-solving temperatures with the new winds");
     let ocean1 = currents(&unit0);
@@ -1990,11 +2007,11 @@ const EVAPORATION_RATE: f64 = 0.2;
 const LAND_EVAPORATION_RATE: f64 = 0.06;
 /// Air forced up a slope rains up to (1 + GAIN) times as readily, at
 /// `orographic` = 1; 63% of that within LIFT metres of climb per cell.
-const OROGRAPHIC_GAIN: f64 = 1.65;
+const OROGRAPHIC_GAIN: f64 = 0.85;
 const OROGRAPHIC_LIFT_M: f64 = 650.0;
 /// Climb (m) over which saturated air condenses 63% of the vapour it brings
 /// into cloud, at `orographic` = 1.
-const OROGRAPHIC_CLOUD_M: f64 = 850.0;
+const OROGRAPHIC_CLOUD_M: f64 = 1700.0;
 /// Descent (m) over which sinking air evaporates 63% of the cloud it carries.
 const CLOUD_DRY_M: f64 = 1000.0;
 /// Share of cloud water that rains out per transport pass; the rest drifts on

@@ -1437,11 +1437,14 @@ fn culture_editor_and_locks() {
     assert_eq!(row(&w, c)["name"], "Testlandic");
     assert_eq!(living(&w).len(), n0 - 1);
 
-    // Split A by a line between its two farthest provinces.
+    // Split A by a line across it, between its two farthest provinces. The tool
+    // splits the culture under the line's middle, so the line is centred on A's
+    // province nearest the midpoint (a large culture can wrap around a sea).
     let v = |ll: [f64; 2]| Vec3::from_lat_lon_deg(ll[0], ll[1]);
     let (mut f1, mut f2, mut far) = (pa[0], pa[0], 0.0);
     for &x in &pa { for &y in &pa { let dd = v(x).angle_to(v(y)); if dd > far { far = dd; f1 = x; f2 = y; } } }
-    let m = (v(f1) + v(f2)).normalized();
+    let half = (v(f1) + v(f2)).normalized();
+    let m = pa.iter().map(|&x| v(x)).min_by(|x, y| x.angle_to(half).total_cmp(&y.angle_to(half))).unwrap();
     let perp = m.cross((v(f2) - v(f1)).normalized()).normalized();
     let deg = |q: Vec3| { let (la, lo) = q.lat_lon(); [la.to_degrees(), lo.to_degrees()] };
     let line: Vec<[f64; 2]> = (-10..=10).map(|k| deg((m + perp * (k as f64 * 0.06)).normalized())).collect();
