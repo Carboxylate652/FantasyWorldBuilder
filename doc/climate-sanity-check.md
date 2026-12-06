@@ -411,3 +411,163 @@ Applying the monthly strength with a monthly cap instead (no persistent part) wa
 
 **Conclusion.** Equatorial East Africa is dry on Earth because of the descending branch of the Walker circulation over the western Indian Ocean and the divergent Somali low-level jet. The diagnostic wind model has neither; a fix would have to add one of them as an explicit process rather than tune what exists.
 
+
+---
+
+## 8. Winds Along High Ranges (`master-3sczxa`, climate model 14)
+
+**Diagnosis.** Near the equator the thermal wind blows toward the summer heat lows over the Altiplano and the Chaco, so the low-level air of the western Amazon arrived from the Andes. In the moisture solve that air "came down" from 4 km and brought no vapour, which left a dry strip along the eastern foot of the range (western Amazon at `x0.21` of its real rain). On Earth the shallow moist layer cannot come over the Andes: it turns along them as the South American low-level jet. The Chaco core is held dry by more than the wind: it is parched in the rough pass, so the full solve starts it dry, and it lies under Hadley subsidence. Central Asia is short of rain for two other reasons: its winters are too warm south of about 52°N, and the air reaching it has lost its vapour on the way.
+
+**Change.**
+- **Barrier turn** (`wind.rs`). For each climate cell between 35°S and 35°N, a table of 16 directions gives how strongly a range in that direction blocks low-level air. Each entry is the highest rise along that direction within 2,500 km, on terrain smoothed to 250 km and measured against the higher of the cell's own and smoothed height, so a coast cell under a steep slope does not count its own slope. The rise counts from nothing at 800 m to full at 2,000 m and fades with distance (e-folding 3,000 km). A wind blowing away from the ranges (away from their weighted direction, not from the single highest one) is turned to run along them, toward lower pressure. Where the pressure along the range is flat, it follows the belt wind's north–south direction. The turn fades out between 25° and 35° latitude and scales with *Mountain blocking* (full at the default 0.7). Winds along a coast are not turned onshore: tried that way first, they turned Lima and Antofagasta wet. The table costs about 0.5 s at climate level 7.
+- **Layered rain** (`climate.rs`). Cold air (layered cloud, snow) starts raining at 40% relative humidity and rains at its full rate from 90% (was 55–100%).
+
+**Result** (Köppen group / exact, rain factor):
+
+| Run | 0.4.0 | Model 14 |
+| :--- | ---: | ---: |
+| World level 7, climate level 7 (default) | 70% / 37%, `x1.89` | 74% / 41%, `x1.90` |
+| World level 8, climate level 7 | 69% / 35%, `x1.86` | 70% / 36%, `x1.90` |
+| World level 7, climate level 6 | 69% / 34%, `x1.83` | 68% / 35%, `x1.86` |
+| World level 8, climate level 8 | 68% / 34%, `x1.89` | 68% / 31%, `x1.93` |
+
+At the default levels: rain bias `x1.01`, January / July MAE 4.3 / 3.2 °C, land shares unchanged at `15/32/21/19/13`. Region scores (geometric mean of model over real rain): western Amazon (7 places) `x0.21` → `x0.45` (Porto Velho 1830 → 2264 mm, real 2200), Chaco (15 places) `x0.17` → `x0.21` (Santa Cruz 118 → 408, real 1300), Central Asia (24 places) `x0.58` → `x0.57`.
+
+Places that improved: Jakarta 458 → 640 mm (real 1800), Kolkata 374 → 503 (1750), Mumbai 1253 → 1610 (2200), Darwin 1210 → 1493 (1700), Chennai 1707 → 1339 (1400), Mogadishu 2044 → 1745 (430), Berlin 416 → 466 (570, back to Cfb). Places that got worse: Mexico City 1852 → 2491 (820), Luanda 1358 → 2013 (400), Lima 616 → 847 (10; its cell lies at 1,370 m on the Andes slope), Tashkent 156 → 121 (440), Almaty 154 → 129 (650). With the climate solved at level 8, Yakutsk, Fairbanks and Edmonton become summer-dry (Ds): the lower layered-rain threshold adds winter snow. That is most of the exact-class drop at that level. Generated worlds (seeds 1–3, level 7) change by at most 2 points in any Köppen land share (seed 1: A 14 → 16, B 29 → 27).
+
+**Still wrong.** The Chaco core stays dry: Asunción 87 mm and Formosa 89 mm against 1,400. The turned wind brings moisture to Santa Cruz but not past the dry, sinking air over the Chaco. A turned wind cannot converge, so a real fix needs a mass-consistent wind solve (air flowing into the Chaco low and rising). Central Asia is unchanged; it needs colder winters south of 52°N (a continentality measure that reaches there; lowering the inversion's latitude gate over-cooled Moscow and Siberia) before more vapour can matter.
+---
+
+## 9. Winter Continentality & the Siberian High (`climate/winter-continentality`, merged into `master-3sczxa` as climate model 15)
+
+**Diagnosis.** Probing the 27 mid- and high-latitude Northern Hemisphere stations on `v0.4.0` (`88618f2`, climate model 13) showed four linked causes behind the January errors (`Jan MAE 4.3 °C`, bias `+1.5 °C`):
+
+1. **`cont_shift` heated mid-latitude oceans and west coasts.** `cooling * (0.45 + 0.85 * winter_w) * (cbar - cont)` had no `land` mask, so open oceans at `40°–60°N` (`cont = 0`, `cbar ≈ 0.65`) received `+5 to +7.5 °C` of artificial winter warming (`Vancouver +6.5`, `Seattle +5.8`, `Paris +4.6`, `London +3.1`, `Tokyo +8.3`, zonal `40..50 +2.0 °C` and `50..60 +2.4 °C`).
+2. **No synoptic winter cold dome below `50°N`, while post-advection `inv` froze western Russia.** `inv` started at `50°N`, gated only on short-range `cont > 0.74` (which saturated within ~2,000 km of the Atlantic) and was added after `advect_temperature`. As a result, Manchuria, Mongolia, Kazakhstan, North China and southern Canada got no cold dome and no cold advection (`Vladivostok +15.3`, `Harbin +14.3`, `Seoul +12.9`, `Urumqi +10.8`, `Winnipeg +9.7`, `Astana +9.3`), while western Russia (`Arkhangelsk -16.0`, `Murmansk -12.1`, `Moscow -9.8`) took the full inversion.
+3. **Marginal/enclosed seas and `open_sea` distorted coastal continentality.** `open_sea` (`smoothstep(0.45, 0.90, sea_smooth)`) suppressed coastal Atlantic ocean cells right off Europe, while `maritime()` gave enclosed/narrow marginal seas full open-ocean moderating strength with `MARITIME_ANY_SIDE = 0.30` bleeding sea warmth upwind onto offshore winter coasts.
+4. **Coastal Antarctica (`McMurdo`) failed the ice-sheet test.** `sheet_c` checked only `warmest < +3 °C` on bare-soil `t0`, leaving McMurdo (`77.9°S`) as bare land (`Jan +11.9` vs `-3.0`, `Dsd`).
+
+**Changes (`core/src/stages/climate.rs`; climate model 14 on its own branch, built on 0.4.0 without section 8).**
+- **Downwind continental winter fetch (`DEEP_FETCH_KM = 4400 km`).** Computed inside `maritime()` alongside `mar` with mountain blocking (`0.65 * block_k`) and unfrozen-ocean reset (`open_sea` ramp `0.25..0.72`; enclosed and narrow marginal seas discounted; `MARITIME_ANY_SIDE` `0.30 → 0.18`). Winter air crossing flat plains from an open ocean stays mild for ~2,000 km (Western/Central Europe) and progressively cools into a continental air mass across Eurasia (`4,000–8,000 km`) or immediately behind major cordilleras (the Rockies).
+- **Two-layer winter cooling replacing `cont_shift`.**
+  1. A **synoptic winter cold dome** (`WINTER_DOME_C = 16.0`, scaled by `continental_cooling / 12`, `land_mass = 1 - sea_wide`, `smoothstep(24, 46, abs_lat)`, `smoothstep(0.45, 0.92, fetch_m)`, plus an `8%` high-latitude summer snow-thaw residual) enters `local` *before* `advect_temperature` and feeds into `wind.rs`, naturally strengthening the Siberian/Canadian winter thermal highs and advecting cold air onto eastern coasts (`CARRY_LAND_KM` `700 → 950`, `CARRY_SEA_KM` `300 → 320`).
+  2. A **shallow polar radiative inversion** (`WINTER_INVERSION_C = 20.0`) is restricted post-advection to deep polar interiors (`58°–67°`, `land_mass 0.50..0.82`, `fetch_m 0.74..0.92`, `1 - coast_ocean`), capturing Yakutia without freezing western Russia.
+- **Winter-only Ferrel tilt relaxation (`belt_wind`).** Relaxes the hardcoded Ferrel poleward wind component from `0.30 * w` to `0.20 * w` in peak midwinter only (leaving summer and equinoctial winds untouched so rainfall is preserved), allowing Siberian/Canadian High clockwise outflow (`v < 0`) to reach East Asia and eastern North America.
+- **Smoothed subpolar warm drift (`gyre`).** `SUBPOLAR_WARM` `1.5 → 1.75` (`gauss(62°, 14°)`), `west_cold` `gauss(48°, 10°)`, smoothed across ocean cells (about 500 km at climate level 6, 330 km at 7 and 165 km at 8; made the same at every level on merge, below) so narrow subpolar islands do not flip the warm eastern-basin drift to cold water.
+- **Polar glaciation check (`sheet_c`).** Uses `warmest.min(ann + 20.0)` so deeply frozen polar margins (`McMurdo`) glaciate as ice sheets while Arctic Siberia (`Yakutsk`, `Verkhoyansk`, `Tiksi`) remains ice-free in summer.
+
+**Results (on `earth16.png`).**
+
+| Metric | `v0.4.0` L7 | Now L7 | Now W8 / C6 | Now W8 / C7 | Now W8 / C8 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| January temp MAE (bias) | `4.3 °C` (`+1.5`) | **`3.1 °C`** (`-0.3`) | `3.1 °C` (`+0.1`) | **`3.0 °C`** (`-0.1`) | **`3.0 °C`** (`-0.1`) |
+| July temp MAE (bias) | `3.1 °C` (`-1.3`) | `3.3 °C` (`-1.4`) | `3.2 °C` (`-1.3`) | `3.3 °C` (`-1.5`) | `3.4 °C` (`-1.7`) |
+| Annual precip factor (bias) | `x1.89` (`x1.02`) | **`x1.88`** (`x0.99`) | `x1.84` (`x0.99`) | `x1.86` (`x0.98`) | `x1.89` (`x0.99`) |
+| Köppen group / exact match | `70%` / `37%` | **`73%`** / **`38%`** | `71%` / `34%` | `72%` / `35%` | **`74%`** / **`37%`** |
+| Zonal T MAE / P factor | `2.2 °C` / `x1.59` | `2.3 °C` / **`x1.56`** | `2.3 °C` / `x1.54` | `2.3 °C` / `x1.55` | `2.3 °C` / `x1.57` |
+| Köppen land shares `A/B/C/D/E` | `15/32/21/19/13` | `14/32/19/21/14` | `14/32/19/20/15` | `14/32/19/20/15` | `15/31/19/20/15` |
+
+At level 7, **36 stations improved by ≥ 2 °C in January** against 10 that worsened by ≥ 2 °C (precipitation: 2 improved by ≥ ×1.5, 1 worsened). Key January shifts (observed / `v0.4.0` → now):
+
+| Station | Real Jan | `v0.4.0` | Now | Note |
+| :--- | ---: | ---: | ---: | :--- |
+| Vladivostok | `-12.0` | `+3.3` (`+15.3`) | **`-10.1`** (`+1.9`) | +13.4 °C better |
+| Arkhangelsk | `-12.5` | `-28.5` (`-16.0`) | **`-15.5`** (`-3.0`) | +13.0 °C better |
+| McMurdo | `-3.0` | `+11.9` (`+14.9`) | **`-5.2`** (`-2.2`) | `Dsd → EF` |
+| Harbin | `-17.5` | `-3.2` (`+14.3`) | **`-15.3`** (`+2.2`) | +12.1 °C better (`Dwa`) |
+| Urumqi | `-12.5` | `-1.7` (`+10.8`) | **`-10.6`** (`+1.9`) | +8.9 °C better |
+| Verkhoyansk | `-45.0` | `-35.3` (`+9.7`) | **`-44.0`** (`+1.0`) | +8.7 °C better |
+| Ulaanbaatar | `-21.5` | `-12.7` (`+8.8`) | **`-22.6`** (`-1.1`) | +7.7 °C better |
+| Astana | `-14.5` | `-5.2` (`+9.3`) | **`-12.0`** (`+2.5`) | +6.8 °C better |
+| Wuhan | `+4.0` | `+11.0` (`+7.0`) | **`+4.6`** (`+0.6`) | +6.4 °C better |
+| Montreal | `-10.0` | `-2.4` (`+7.6`) | **`-11.7`** (`-1.7`) | +5.9 °C better |
+| Seoul | `-2.0` | `+10.9` (`+12.9`) | **`+5.1`** (`+7.1`) | +5.8 °C better |
+| Churchill | `-26.0` | `-17.6` (`+8.4`) | **`-23.0`** (`+3.0`) | +5.4 °C better |
+| Chicago | `-4.0` | `+1.2` (`+5.2`) | **`-4.5`** (`-0.5`) | `Cfa → Dfa` exact |
+| London / Paris | `+5.5 / +4.9` | `+8.6 / +9.5` | **`+5.3 / +7.1`** | bogus ocean warming gone |
+| Vancouver / Seattle | `+4.0 / +5.5` | `+10.5 / +11.3` | **`+7.7 / +9.0`** | ~3 °C better |
+| Moscow / Kyiv | `-6.5 / -3.5` | `-16.3 / -5.9` | `-15.0 / -11.4` | still too cold (SW wind crosses enclosed seas/ranges) |
+| Reykjavik / Svalbard | `0.0 / -12.0` | `-11.1 / -27.8` | `-13.8 / -28.5` | still in polar-easterly ice-cap outflow |
+
+Generated fantasy worlds (seeds 1–3 at level 7) show coherent mild west coasts (`Cfb`/`Csa`), smooth east-side winter cold domes on large mid/high-latitude continents (`Dfb`/`Dwb`/`Dwa`/`Dfc`), and clean polar ice caps, with consistent metrics across climate levels 6, 7 and 8.
+
+**Fixes on merge (`master-3sczxa`, climate model 15, with section 8).** Merged as it was, the branch gave Köppen 74% / 38% at level 7 (section 8 alone: 74% / 41%) and over-cooled places whose winter air comes in from the south-west:
+
+| Station (Jan, °C) | Real | `v0.4.0` | Branch merged | After the fixes |
+| :--- | ---: | ---: | ---: | ---: |
+| Moscow | -6.5 | -16.3 | -15.0 | **-9.3** |
+| Kyiv | -3.5 | -5.9 | -11.4 | **-5.9** |
+| New York | 0.5 | 3.8 | -6.1 | -6.3 |
+| Tashkent | 1.5 | 4.2 | -3.1 | -2.8 |
+| Churchill | -26.0 | -17.6 | -23.0 | **-24.4** |
+| Winnipeg | -16.5 | -6.8 | -10.8 | **-12.0** |
+| Astana | -14.5 | -5.2 | -12.0 | -9.8 |
+
+The cause was the deep fetch: it reached 0.77–0.88 in Moscow, Kyiv, Vienna and Budapest against 0.18 in Paris, because every uphill step on the coarse terrain (the Alps, the Carpathians, the hills between) stripped the deep air mass again. Fixes:
+- **Only broad, high ranges hold the deep air mass back.** Its blocking uses the terrain smoothed over 250 km (`DEEP_BLOCK_SMOOTH_KM`) and counts only what rises above 800 m of it (`DEEP_BLOCK_FLOOR_M`), at 4.5× the strength of *Mountains block sea air* (`DEEP_BLOCK`; about 2 km of broad range removes 90%). The Rockies and the rim of Tibet still hold it back; the Alps and Carpathians barely do.
+- **The current smoothing is the same at every level** (`GYRE_SMOOTH_KM = 325`, 30 passes at level 7 as before), not capped at 30 passes.
+
+Tried and not kept: smoothing the blocking terrain without a height floor (Europe right, but Churchill +3 → +12 °C off and Winnipeg +6 → +13, because the Rockies flattened too); starting the cold dome at a longer fetch (the same trade: fetch alone cannot tell Moscow from Winnipeg, whose air has crossed similar distances of land); weakening the dome where the winter wind blows poleward (the model's winter winds have a southerly part nearly everywhere, Winnipeg 4.7 m/s against Kyiv 5.4); counting subtropical land as a source of mild air (it does not reach Tashkent across the Hindu Kush, and land at 30–42° warmed Wuhan by 5 °C).
+
+**Results after the fixes:**
+
+| Run | Branch merged | After the fixes |
+| :--- | ---: | ---: |
+| World 7, climate 7 (default): January MAE, Köppen | 3.06 °C, 74% / 38% | **2.92 °C, 75% / 39%** |
+| World 7, climate 6 | 3.16 °C, 70% / 34% | 2.94 °C, 71% / 35% |
+| World 8, climate 7 | 2.98 °C, 71% / 36% | 2.82 °C, 72% / 36% |
+| World 8, climate 8 | 2.96 °C, 72% / 35% | 2.87 °C, 73% / 33% |
+
+At the default levels: July MAE 3.3 °C, rain factor `x1.91` (bias `x0.98`), zonal temperature error 2.3 °C, land shares `14/32/20/20/14`. Against `v0.4.0`: January 4.3 → 2.9 °C, July 3.1 → 3.3 °C, Köppen 70% / 37% → 75% / 39%. Rain by region barely moves (Central Asia `x0.58`, Chaco `x0.20`): colder winters do not bring Central Asia its missing rain. Generated worlds change by at most 2 points in a land share, except seed 3, where the new ice-sheet test turns the cold rim of its polar continents from Dfd/ET into ice cap (D 23 → 15, E 16 → 22).
+
+**Still wrong.** Tashkent stays about 4 °C too cold (its air crosses the Hindu Kush, and the cold dome reaches 41°N to give East Asia its cold), New York about 7 °C too cold (cold carried from the Canadian dome), Seoul 7 °C too warm, and Reykjavik and Svalbard sit in polar-easterly outflow from the Greenland ice cap. July is 0.2 °C worse than in `v0.4.0` on average: the old cooling term also warmed continental summers.
+
+## 10. Summer Interiors (`master-3sczxa`, climate model 16)
+
+**Diagnosis** (issue #23). After section 9, continental interiors were too hot in July: Winnipeg +7.8 °C, Ulaanbaatar +4.7, Irkutsk +5.1. Some Julys near cool coasts were too cool: Phoenix −6.4, Lisbon −1.9. There were two causes:
+- **No summer cooling of interiors.** Section 9 dropped the summer half of `v0.4.0`'s continental term. The all-land energy balance (`anom_l`) has no snowmelt, soil moisture or summer cloud, so it puts land near 50°N at about +25 °C in July. The cold dome's summer residual (8%, from 42°) was too small to make up for it, and it also leaked into January at high latitudes.
+- **The same carry over land in every season.** At 950 km, cool sea air reached far inland in summer (Phoenix's own temperature is 34.9 °C, carried down to 29.4). A sun-heated convective boundary layer resets incoming air much sooner than a stable winter air mass.
+
+**Changes (`core/src/stages/climate.rs`).**
+- **Summer residual of the cold dome:** `0.22 × smoothstep(30°, 54°) × summer_w`, where `summer_w = (al / sw)` clamped to 0–1. It uses the same land, land-mass and fetch gates as the winter dome, so oceans and west coasts are untouched. It is exactly 0 in winter: Northern Hemisphere Januaries stay within 0.1 °C.
+- **Seasonal carry over land:** 950 km in winter (`CARRY_LAND_WINTER_KM`) and 700 km at the height of summer (`CARRY_LAND_SUMMER_KM`), blended by `summer_w`. The carry over sea stays at 320 km.
+
+Tried and not kept:
+- **A summer carry of 550 km.** It gave Phoenix −4.2 and Köppen 75% / 42%. But the Southern Hemisphere mid-latitude January error went from 3.56 to 4.43 °C, against 4.02 at 700 km: Santiago +5.6, Adelaide +6.6 and Melbourne +8.2 were already too warm.
+- **Gating the summer cooling on `cont` instead of the fetch.** It scored much the same (76% / 42%), but Moscow's July came out 1.6 °C too cool.
+
+| Station (Jul, °C) | Real | Model 15 | Model 16 |
+| :--- | ---: | ---: | ---: |
+| Winnipeg | 19.5 | 27.3 | **20.5** |
+| Ulaanbaatar | 18.0 | 22.7 | **19.1** |
+| Irkutsk | 18.3 | 23.4 | **20.9** |
+| Novosibirsk | 19.5 | 21.9 | 18.7 |
+| Astana | 20.8 | 22.8 | 19.4 |
+| Chicago | 24.0 | 26.4 | **24.6** |
+| Phoenix | 35.0 | 28.6 | 29.9 |
+| Salt Lake City | 26.5 | 21.2 | 22.9 |
+| Lisbon | 23.5 | 21.6 | **22.1** (Csa, right again) |
+| Kyiv | 20.5 | 22.3 | 21.9 (Dfb, right again) |
+| Yakutsk | 19.5 | 18.5 | 16.7 (Dwb → BSk) |
+| Fairbanks | 17.0 | 19.1 | 20.4 |
+
+**Results** (133 stations):
+
+| World / climate level | Model 15: Jan / Jul MAE, Köppen | Model 16 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 2.96 / 3.32 °C, 75% / 39% | 3.01 / **3.12 °C**, 74% / **41%** |
+| 7 / 6 | 2.97 / 3.32 °C, 71% / 35% | 3.01 / **3.11 °C**, 70% / 35% |
+| 8 / 7 | 2.88 / 3.30 °C, 72% / 36% | 2.93 / **3.10 °C**, 71% / 35% |
+| 8 / 8 | 2.93 / 3.36 °C, 73% / 33% | 2.98 / **3.17 °C**, 72% / 33% |
+
+- **July** gains about 0.2 °C at every level. At level 7/7, the 53 Northern Hemisphere mid-latitude stations (30–60°) go from 2.90 to 2.35 °C.
+- **The cost** is about 0.05 °C in January, all of it in the Southern Hemisphere summer: its 10 mid-latitude stations go from 3.56 to 4.02 °C.
+- **Köppen group** drops one point at every level, mostly from Yakutsk turning semi-arid (BSk). The exact class rises at level 7/7 only.
+- **Rain and the zonal scores** are unchanged.
+- **Generated worlds** (seeds 1–3) move by at most 1 point in a land share.
+
+**Still wrong.**
+- Phoenix and Salt Lake City are still 4–5 °C too cool in July.
+- Lanzhou and Urumqi are still 5–7 °C too hot.
+- The Southern Hemisphere summer coasts are too warm: Melbourne +7.7, Adelaide +6.0.
+- New York is unchanged at −6.8 °C in January. It needs coastal mixing weighted by open-ocean warmth (issue #23), left for a follow-up.

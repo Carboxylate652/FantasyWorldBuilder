@@ -22,6 +22,12 @@
 //!   contours, so air flows around ranges and is channelled through gaps.
 //!   Both the blocked surface wind and the pre-blocking synoptic wind are
 //!   returned (the latter drives large-scale convergence without hill-slope noise).
+//! * High ranges upwind (tropics and subtropics): shallow low-level air cannot
+//!   have come down from a range much higher than the ground it reaches, so
+//!   where the wind would blow away from such a range (within BARRIER_REACH_KM,
+//!   fading with distance) it turns to run along it, toward lower pressure:
+//!   the low-level jet east of the Andes instead of a rain shadow at their foot.
+//!   This turn is part of the synoptic wind.
 //!
 //! Winds are in m/s internally; the moisture model uses them divided by W_REF.
 
@@ -42,6 +48,123 @@ const MAX_THERMAL_MS: f64 = 13.0;
 const COLD_HIGH: f64 = 0.5;
 /// Spacing (km) of the grid the thermal pressure is smoothed on.
 const SYNOPTIC_KM: f64 = 480.0;
+/// High ranges upwind: the terrain is smoothed over about BARRIER_SMOOTH_KM
+/// (broad ranges, not single peaks), looked for up to BARRIER_REACH_KM
+/// upwind in BARRIER_STEP_KM steps in BARRIER_DIRS directions; a range turns
+/// the wind fully once it stands BARRIER_RISE_M.1 above the ground (none
+/// below BARRIER_RISE_M.0), less the farther it is (e-folding BARRIER_FADE_KM).
+const BARRIER_SMOOTH_KM: f64 = 250.0;
+const BARRIER_REACH_KM: f64 = 2500.0;
+const BARRIER_STEP_KM: f64 = 150.0;
+const BARRIER_DIRS: usize = 16;
+const BARRIER_RISE_M: (f64, f64) = (800.0, 2000.0);
+const BARRIER_FADE_KM: f64 = 3000.0;
+/// Latitudes (°) over which the turn fades out: deep low-level flow in the
+/// tropics and subtropics, mid-latitude storms cross ranges.
+const BARRIER_LAT: (f64, f64) = (25.0, 35.0);
+/// Cosine between the wind and the way away from the range above which the
+/// wind counts fully as coming down from it.
+const BARRIER_AWAY: f64 = 0.7;
+
+fn smooth01(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// How strongly a high range keeps low-level air from coming from each of
+/// BARRIER_DIRS compass directions (0 = open … 1 = walled off), per cell.
+pub struct Barriers {
+    b: Vec<f32>,
+}
+
+impl Barriers {
+    /// For a wind blowing along unit vector `d` at cell `i`: how strongly the
+    /// nearest high range keeps it from having come that way (0 … 1), and the
+    /// direction from the cell toward that range. Counts only as far as the
+    /// wind blows away from the range (a wind running along a range, as on
+    /// the coast below the Andes, is not coming down from it).
+    fn behind(&self, g: &Grid, i: usize, d: Vec3) -> (f64, Vec3) {
+        let row = &self.b[i * BARRIER_DIRS..(i + 1) * BARRIER_DIRS];
+        if row.iter().all(|&x| x <= 0.0) {
+            return (0.0, Vec3::ZERO);
+        }
+        let (e, n) = g.pos[i].east_north();
+        // The ranges' mean direction, weighted by how strongly each holds.
+        let sum = row.iter().enumerate().fold(Vec3::ZERO, |acc, (k, &b)| {
+            let az = std::f64::consts::TAU * k as f64 / BARRIER_DIRS as f64;
+            acc + (e * az.cos() + n * az.sin()) * b as f64
+        });
+        if sum.len() < 1e-6 {
+            return (0.0, Vec3::ZERO);
+        }
+        let range = sum.normalized();
+        let away = (-d.dot(range)).max(0.0);
+        // Upwind strength, interpolated between compass directions.
+        let from = d * -1.0;
+        let a = from.dot(n).atan2(from.dot(e)).rem_euclid(std::f64::consts::TAU);
+        let f = a / std::f64::consts::TAU * BARRIER_DIRS as f64;
+        let k0 = (f.floor() as usize) % BARRIER_DIRS;
+        let t = f - f.floor();
+        let up = row[k0] as f64 * (1.0 - t) + row[(k0 + 1) % BARRIER_DIRS] as f64 * t;
+        (up * smooth01(away / BARRIER_AWAY), range)
+    }
+}
+
+/// The ranges around every cell of the climate grid (independent of the
+/// month, so computed once per climate solve). `h` is the cell height (m).
+pub fn barriers(p: &WorldParams, g: &Grid, h: &[f64]) -> Barriers {
+    let n = g.len();
+    let r_km = p.planet.radius_km;
+    let spacing_km = g.spacing * r_km;
+    // Broad terrain: repeated neighbour averaging spreads over about
+    // spacing·√passes.
+    let passes = (BARRIER_SMOOTH_KM / spacing_km).powi(2).ceil().clamp(1.0, 400.0) as usize;
+    let mut hs = h.to_vec();
+    for _ in 0..passes {
+        hs = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let nb = g.neighbors(i);
+                0.5 * hs[i] + 0.5 * nb.iter().map(|&j| hs[j as usize]).sum::<f64>() / nb.len() as f64
+            })
+            .collect();
+    }
+    let steps = (BARRIER_REACH_KM / BARRIER_STEP_KM).ceil() as usize;
+    let b: Vec<f32> = (0..n)
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let mut row = [0.0f32; BARRIER_DIRS];
+            if g.lat[i].to_degrees().abs() < BARRIER_LAT.1 {
+                let (e, nn) = g.pos[i].east_north();
+                // (Against the broad height here too: a wind running along a
+                // range, at its foot or on the coast below it, does not come
+                // down from it.)
+                let here = h[i].max(hs[i]).max(0.0);
+                for (k, out) in row.iter_mut().enumerate() {
+                    let az = std::f64::consts::TAU * k as f64 / BARRIER_DIRS as f64;
+                    let dir = e * az.cos() + nn * az.sin();
+                    let mut hint = i;
+                    let mut best: f64 = 0.0;
+                    for s in 1..=steps {
+                        let km = BARRIER_STEP_KM * s as f64;
+                        let fade = (-km / BARRIER_FADE_KM).exp();
+                        if fade <= best {
+                            break;
+                        }
+                        let q = (g.pos[i] + dir * (km / r_km).tan()).normalized();
+                        let j = g.nearest(q, Some(hint));
+                        hint = j;
+                        let rise = h[j].max(hs[j]).max(0.0) - here;
+                        best = best.max(smooth01((rise - BARRIER_RISE_M.0) / (BARRIER_RISE_M.1 - BARRIER_RISE_M.0)) * fade);
+                    }
+                    *out = best as f32;
+                }
+            }
+            row.into_iter()
+        })
+        .collect();
+    Barriers { b }
+}
 
 /// Least-squares gradients in each cell's local east/north frame.
 pub struct Gradient {
@@ -134,6 +257,7 @@ pub fn dynamic_winds(
     t_sl: &[Vec<f32>],
     h: &[f64],
     water_frac: &[f64],
+    barriers: &Barriers,
 ) -> (Vec<Vec<Vec3>>, Vec<Vec<Vec3>>) {
     let cp = &p.climate;
     let n = g.len();
@@ -159,6 +283,10 @@ pub fn dynamic_winds(
             (dir, s * 1000.0)
         })
         .collect();
+
+    // The turn along high ranges scales with mountain blocking (full at the
+    // default 0.7 and above).
+    let turn = (cp.mountain_blocking / 0.7).clamp(0.0, 1.0);
 
     // Zonal-mean helper (area-weighted, 60 bands in sin(lat)).
     const ZB: usize = 60;
@@ -236,7 +364,26 @@ pub fn dynamic_winds(
                     ve *= MAX_THERMAL_MS / sp;
                     vn *= MAX_THERMAL_MS / sp;
                 }
-                let w_syn = base[m][i] * W_REF + (e * ve + nn * vn) * cp.thermal_wind;
+                let mut w_syn = base[m][i] * W_REF + (e * ve + nn * vn) * cp.thermal_wind;
+                // Air that would come down from a high range runs along it
+                // instead, toward lower pressure (or, with no pressure
+                // gradient along the range, the way the belt wind leads).
+                let sp = w_syn.len();
+                if turn > 0.0 && sp > 0.1 {
+                    let d = w_syn * (1.0 / sp);
+                    let lat_w = 1.0 - smooth01((g.lat[i].to_degrees().abs() - BARRIER_LAT.0) / (BARRIER_LAT.1 - BARRIER_LAT.0));
+                    let (b, range) = barriers.behind(g, i, d);
+                    let b = (turn * lat_w * b).min(1.0);
+                    if b > 0.0 {
+                        let mut along = g.pos[i].cross(range).normalized();
+                        let ga = gv.dot(along);
+                        let flip = if ga.abs() > 0.1 * gv.len() { ga < 0.0 } else { base[m][i].dot(nn) * along.dot(nn) < 0.0 };
+                        if flip {
+                            along = along * -1.0;
+                        }
+                        w_syn = w_syn * (1.0 - b) + along * (sp * b);
+                    }
+                }
                 syn.push(w_syn);
 
                 // Mountain blocking: turn part of the upslope component along the contours.

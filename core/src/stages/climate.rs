@@ -99,7 +99,21 @@ const ICE_SHEET_LAPSE: f64 = 8.5;
 /// Seas narrower than about this (km) are weak sources of maritime air.
 const OPEN_SEA_KM: f64 = 400.0;
 /// Share of the maritime air around a place that reaches it against or across the wind.
-const MARITIME_ANY_SIDE: f64 = 0.3;
+const MARITIME_ANY_SIDE: f64 = 0.18;
+/// Distance (km) over which winter air crossing flat land cools into a deep
+/// continental air mass (sets east-vs-west winter asymmetry across large continents).
+const DEEP_FETCH_KM: f64 = 4400.0;
+/// Terrain smoothing (km) for the deep winter air mass: only ranges broader
+/// than this hold it back.
+const DEEP_BLOCK_SMOOTH_KM: f64 = 250.0;
+/// Broad terrain lower than this (m) does not hold the deep air mass back.
+const DEEP_BLOCK_FLOOR_M: f64 = 800.0;
+/// How strongly broad terrain above DEEP_BLOCK_FLOOR_M strips the deep air
+/// mass's maritime warmth, relative to *Mountains block sea air* for shallow
+/// sea air (4.5: about 2 km of broad range removes 90%).
+const DEEP_BLOCK: f64 = 4.5;
+/// Spread (km) of the ocean-current anomalies across a basin, at every grid level.
+const GYRE_SMOOTH_KM: f64 = 325.0;
 /// The most continental the seasons of a sea cell can be.
 const SEA_SWING_MAX: f64 = 0.4;
 /// How much of the land's own summer warmth a fully maritime place keeps.
@@ -109,22 +123,26 @@ const SEA_FREEZE_C: f64 = -1.8;
 const SEA_ICE_FULL_C: f64 = -5.5;
 /// How continental the air over full sea ice is (1 = like land).
 const SEA_ICE_CONTINENTAL: f64 = 0.93;
-/// Extra winter radiative-inversion cooling (°C) in deep high-latitude continental interiors.
-const WINTER_INVERSION_C: f64 = 18.0;
+/// Synoptic winter cold-dome cooling (°C) over large mid-to-high-latitude continents
+/// (snow cover and clear anticyclonic winter skies; drives the winter thermal high).
+const WINTER_DOME_C: f64 = 16.0;
+/// Extra shallow radiative-inversion cooling (°C) in deep polar continental interiors.
+const WINTER_INVERSION_C: f64 = 20.0;
 /// Fraction of the year at which the northern spring equinox falls (Earth: ~20 March).
 const EQUINOX_FRAC: f64 = 79.5 / 365.25;
 
-/// Maritime influence (0 continental … 1 open sea) and the current offset it
-/// carries, for the half-year around January (`_a`), around July (`_b`) and
-/// the year; `cbar` is the zonal mean continentality per band.
+/// Maritime influence (0 continental … 1 open sea), continental wind fetch
+/// (0 ocean … 1 deep downwind interior) and the current offset carried inland,
+/// for the half-year around January (`_a`), around July (`_b`) and the year.
 struct SeaAir {
     mar_a: Vec<f64>,
     cur_a: Vec<f64>,
+    fetch_a: Vec<f64>,
     mar_b: Vec<f64>,
     cur_b: Vec<f64>,
+    fetch_b: Vec<f64>,
     mar: Vec<f64>,
     cur: Vec<f64>,
-    cbar: [f64; NB],
     /// Current offset of each sea cell (°C).
     ocean: Vec<f64>,
     /// Sea-ice cover of each sea cell, per month.
@@ -472,7 +490,8 @@ pub fn belt_wind(belts: &WindBelts, lat: f64, c: f64, cz: f64) -> (f64, f64) {
         (-w * if toward >= 0.0 { toward } else { 0.8 * toward }, v)
     } else if a < f {
         let w = (PI * (a - h) / (f - h)).sin() * (1.0 + WESTERLY_SEASON * winter);
-        (w, s * 0.3 * w)
+        let pole_k = 0.30 - 0.10 * winter.max(0.0);
+        (w, s * pole_k * w)
     } else {
         let span = (90.0 + 10.0 - f).max(5.0);
         let w = (PI * ((a - f) / span).min(1.0)).sin();
@@ -698,12 +717,37 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
             let s = (dw2 - de2) / (dw2 + de2);
             let a = lat.to_degrees().abs();
             let western_boundary = WBC_WARM * gauss(a, 30.0, 14.0) * (-dw / 1200.0).exp() * (-s).max(0.0);
-            let drift = SUBPOLAR_WARM * gauss(a, 60.0, 13.0) * (0.1 + 0.9 * (0.5 + 0.5 * s));
-            let west_cold = SUBPOLAR_COLD * gauss(a, 50.0, 12.0) * (-dw / 600.0).exp();
+            let drift = SUBPOLAR_WARM * gauss(a, 62.0, 14.0) * (0.10 + 0.90 * (0.5 + 0.5 * s));
+            let west_cold = SUBPOLAR_COLD * gauss(a, 48.0, 10.0) * (-dw / 600.0).exp();
             (cp.ocean_current_c * (western_boundary + drift - west_cold), s)
         })
         .collect();
-    let warm_current_c: Vec<f64> = gyre.iter().map(|g| g.0).collect();
+    // Spread gyre anomalies smoothly across ocean basins (GYRE_SMOOTH_KM) so narrow
+    // subpolar islands and straits do not flip the warm drift to cold water.
+    let warm_current_c: Vec<f64> = {
+        let mut v: Vec<f64> = gyre.iter().map(|g| g.0).collect();
+        let passes = (GYRE_SMOOTH_KM / spacing_km).powi(2).ceil().clamp(1.0, 400.0) as usize;
+        for _ in 0..passes {
+            v = (0..nc)
+                .into_par_iter()
+                .map(|i| {
+                    if !ocean_c[i] {
+                        return 0.0;
+                    }
+                    let (mut sum, mut cnt) = (0.0, 0.0);
+                    for &nb in coarse.neighbors(i) {
+                        let j = nb as usize;
+                        if ocean_c[j] {
+                            sum += v[j];
+                            cnt += 1.0;
+                        }
+                    }
+                    if cnt > 0.0 { 0.5 * v[i] + 0.5 * sum / cnt } else { v[i] }
+                })
+                .collect();
+        }
+        v
+    };
     // A coarser grid of the same family, about STORM_GRID_KM between cells
     // whatever the climate level, for features that span hundreds of km
     // (travelling storms, the size of ocean basins).
@@ -733,6 +777,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
             })
             .collect()
     };
+    let land_mass: Vec<f64> = sea_wide.iter().map(|&s| (1.0 - s).clamp(0.0, 1.0)).collect();
     // Distance of each sea cell from the nearest land (km), and the direction
     // away from the coast.
     let coast_km: Vec<f64> = {
@@ -945,7 +990,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
         }
         v
     };
-    let open_sea: Vec<f64> = sea_smooth.iter().map(|&x| smoothstep(0.45, 0.9, x)).collect();
+    let open_sea: Vec<f64> = sea_smooth.iter().map(|&x| smoothstep(0.25, 0.72, x)).collect();
     // Proximity to ocean (even seasonally frozen ocean): coastal islands and
     // ocean margins do not build deep continental winter inversions.
     let coast_ocean: Vec<f64> = sea_smooth.iter().map(|&x| smoothstep(0.15, 0.45, x)).collect();
@@ -1030,13 +1075,52 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
         }
         a
     };
-    // Maritime air (and the offset of the current it crossed) carried inland by one wind field.
-    let maritime = |wind: &[Vec3], ice_half: &[f64], current_c: &[f64]| -> (Vec<f64>, Vec<f64>) {
+    // Maritime air (and the offset of the current it crossed) carried inland by one wind field,
+    // plus long-range continental wind fetch (`1 - deep_mar`) measuring how far air has crossed
+    // land and mountain barriers since leaving open unfrozen ocean.
+    // Broad terrain for the deep winter air mass, above DEEP_BLOCK_FLOOR_M:
+    // only wide, high ranges (the Rockies, the rim of Tibet) strip its
+    // maritime warmth; it passes around, between and over the lower and
+    // narrower ones (the Alps, the Carpathians, the hills of Central Europe).
+    let h_deep: Vec<f64> = {
+        let passes = (DEEP_BLOCK_SMOOTH_KM / spacing_km).powi(2).ceil().clamp(1.0, 400.0) as usize;
+        let mut v = h_c.clone();
+        for _ in 0..passes {
+            v = smooth(coarse, &v);
+        }
+        v.into_iter().map(|x| (x - DEEP_BLOCK_FLOOR_M).max(0.0)).collect()
+    };
+    let maritime = |wind: &[Vec3], ice_half: &[f64], current_c: &[f64]| -> (Vec<f64>, Vec<f64>, Vec<f64>) {
         let reach = cp.maritime_reach_km.max(50.0);
         let decay_adv = (-spacing_km / reach).exp();
         let decay_iso = (-spacing_km / (reach * 0.22)).exp();
-        // Lakes are weaker maritime sources than the ocean (smaller, freeze, no currents).
-        let source: Vec<f64> = (0..nc).map(|i| if ocean_c[i] { open_sea[i] * (1.0 - SEA_ICE_CONTINENTAL * ice_half[i]) } else { 0.6 * lake_frac[i] }).collect();
+        let deep_reach = DEEP_FETCH_KM.max(reach);
+        let decay_deep = (-spacing_km / deep_reach).exp();
+        // Enclosed and narrow marginal seas moderate the air less than open ocean;
+        // lakes are weaker still.
+        let source: Vec<f64> = (0..nc)
+            .map(|i| {
+                if ocean_c[i] {
+                    let basin = if enclosed[i] { 0.45 } else { 0.55 + 0.45 * smoothstep(0.20, 0.55, sea_wide[i]) };
+                    open_sea[i] * basin * (1.0 - SEA_ICE_CONTINENTAL * ice_half[i])
+                } else {
+                    0.6 * lake_frac[i]
+                }
+            })
+            .collect();
+        // Deep winter air-mass reset over unfrozen ocean (unfrozen enclosed seas
+        // such as the Mediterranean/Black/Baltic partially reset; frozen seas like
+        // Hudson Bay have ice_half ≈ 1 and do not reset).
+        let deep_source: Vec<f64> = (0..nc)
+            .map(|i| {
+                if ocean_c[i] {
+                    let basin = if enclosed[i] { 0.55 } else { 0.45 + 0.55 * smoothstep(0.20, 0.60, sea_wide[i]) };
+                    open_sea[i] * basin * (1.0 - SEA_ICE_CONTINENTAL * ice_half[i])
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         // Per edge: how much of the neighbour's air the wind brings, and how
         // much of its maritime air survives the descent from it.
         let inflow: Vec<f64> = (0..nbr_idx.len()).into_par_iter().map(|e| wind[nbr_idx[e] as usize].dot(dir_in[e]).max(0.0)).collect();
@@ -1044,17 +1128,24 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
             .flat_map(|i| (nbr_off[i] as usize..nbr_off[i + 1] as usize).map(move |e| (i, e)))
             .map(|(i, e)| (-block_k * (h_c[nbr_idx[e] as usize] - h_c[i]).max(0.0)).exp())
             .collect();
+        // Broad mountain ranges strip marine warmth from deep winter air
+        // masses as they cross and descend the lee slope.
+        let block_deep: Vec<f64> = (0..nc)
+            .flat_map(|i| (nbr_off[i] as usize..nbr_off[i + 1] as usize).map(move |e| (i, e)))
+            .map(|(i, e)| (-DEEP_BLOCK * block_k * (h_deep[nbr_idx[e] as usize] - h_deep[i]).max(0.0)).exp())
+            .collect();
         let mut mar = source.clone();
         // Maritime air that reaches a place from any side (sea breezes, passing
         // storms): fades with distance from the sea alone, whatever the wind.
         let mut near_sea = source.clone();
+        let mut deep_mar = deep_source.clone();
         let mut cur: Vec<f64> = current_c.to_vec();
-        let passes = ((reach * 2.5) / spacing_km).ceil() as usize + 4;
+        let passes = ((deep_reach * 2.2) / spacing_km).ceil() as usize + 4;
         for _ in 0..passes {
-            let next: Vec<(f64, f64, f64)> = (0..nc)
+            let next: Vec<(f64, f64, f64, f64)> = (0..nc)
                 .into_par_iter()
                 .map(|i| {
-                    let (mut aw, mut am, mut ac) = (0.0, 0.0, 0.0);
+                    let (mut aw, mut am, mut ac, mut ad) = (0.0, 0.0, 0.0, 0.0);
                     let mut iso: f64 = 0.0;
                     let mut iso_c = 0.0;
                     for e in nbr_off[i] as usize..nbr_off[i + 1] as usize {
@@ -1064,6 +1155,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         aw += a;
                         am += a * mj;
                         ac += a * mj * cur[j];
+                        ad += a * deep_mar[j] * block_deep[e];
                         let nj = near_sea[j] * block[e];
                         if nj > iso {
                             iso = nj;
@@ -1072,27 +1164,31 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     }
                     let adv = if aw > 0.0 { am / aw } else { 0.0 };
                     let adv_c = if am > 0.0 { ac / am } else { 0.0 };
+                    let adv_d = if aw > 0.0 { ad / aw } else { 0.0 };
                     // Mostly what the wind brings, so a coast the wind blows off
                     // is still continental.
                     let va = adv * decay_adv;
                     let vi = (iso * decay_iso).max(source[i]);
                     let m = (va + (1.0 - va) * MARITIME_ANY_SIDE * vi).max(source[i]);
+                    let dm = (adv_d * decay_deep).max(deep_source[i]);
                     if ocean_c[i] {
-                        (m, vi, current_c[i])
+                        (m, vi, dm, current_c[i])
                     } else if va >= MARITIME_ANY_SIDE * vi {
-                        (m, vi, adv_c)
+                        (m, vi, dm, adv_c)
                     } else {
-                        (m, vi, iso_c)
+                        (m, vi, dm, iso_c)
                     }
                 })
                 .collect();
-            for (i, (m, v, c)) in next.into_iter().enumerate() {
+            for (i, (m, v, dm, c)) in next.into_iter().enumerate() {
                 mar[i] = m;
                 near_sea[i] = v;
+                deep_mar[i] = dm;
                 cur[i] = c;
             }
         }
-        (mar, cur)
+        let fetch: Vec<f64> = deep_mar.into_iter().map(|d| (1.0 - d).clamp(0.0, 1.0)).collect();
+        (mar, cur, fetch)
     };
     // Where the wind turns with the seasons (monsoon coasts), a place can be
     // continental in one half of the year and maritime in the other: one field
@@ -1102,25 +1198,10 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
         let ice = sea_ice(&ocean);
         let ice_half = |months: [usize; 4]| -> Vec<f64> { (0..nc).map(|i| months.iter().map(|&m| ice[m][i]).sum::<f64>() / 4.0).collect() };
         let (ice_a, ice_b) = (ice_half([11, 0, 1, 2]), ice_half([5, 6, 7, 8]));
-        let ((mar_a, cur_a), (mar_b, cur_b)) = rayon::join(|| maritime(&half_year([10, 11, 0, 1, 2, 3]), &ice_a, &ocean), || maritime(&half_year([4, 5, 6, 7, 8, 9]), &ice_b, &ocean));
+        let ((mar_a, cur_a, fetch_a), (mar_b, cur_b, fetch_b)) = rayon::join(|| maritime(&half_year([10, 11, 0, 1, 2, 3]), &ice_a, &ocean), || maritime(&half_year([4, 5, 6, 7, 8, 9]), &ice_b, &ocean));
         let mar: Vec<f64> = (0..nc).map(|i| 0.5 * (mar_a[i] + mar_b[i])).collect();
         let cur: Vec<f64> = (0..nc).map(|i| if mar[i] > 0.0 { 0.5 * (cur_a[i] * mar_a[i] + cur_b[i] * mar_b[i]) / mar[i] } else { 0.0 }).collect();
-        // Zonal mean continentality: at high latitudes sea-facing places are
-        // warmer over the year than the mean of their latitude, and interiors
-        // colder (deep winter cold under snow outweighs the summer warmth).
-        let mut cs = [0.0f64; NB];
-        let mut cw = [0.0f64; NB];
-        for i in 0..nc {
-            let k = (((coarse.lat[i].sin() + 1.0) / 2.0 * NB as f64) as usize).min(NB - 1);
-            cs[k] += coarse.area[i] * (1.0 - mar[i]);
-            cw[k] += coarse.area[i];
-        }
-        let cbar_raw: [f64; NB] = std::array::from_fn(|k| if cw[k] > 0.0 { cs[k] / cw[k] } else { 0.0 });
-        let cbar: [f64; NB] = std::array::from_fn(|k| {
-            let (a, b) = (k.saturating_sub(3), (k + 3).min(NB - 1));
-            cbar_raw[a..=b].iter().sum::<f64>() / (b - a + 1) as f64
-        });
-        SeaAir { mar_a, cur_a, mar_b, cur_b, mar, cur, cbar, ocean, ice }
+        SeaAir { mar_a, cur_a, fetch_a, mar_b, cur_b, fetch_b, mar, cur, ocean, ice }
     };
     // Largest seasonal swing of the continental profile, per band.
     let swing_l: [f64; NB] = std::array::from_fn(|k| anom_l.iter().map(|a| a[k].abs()).fold(0.0, f64::max));
@@ -1137,6 +1218,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         let abs_lat = lat.to_degrees().abs();
                         let wa = 0.5 + 0.5 * (TAU * (m as f64 - 0.5) / 12.0).cos();
                         let mar_m = wa * sea.mar_a[i] + (1.0 - wa) * sea.mar_b[i];
+                        let fetch_m = wa * sea.fetch_a[i] + (1.0 - wa) * sea.fetch_b[i];
                         let cont = 1.0 - mar_m;
                         // In summer land heats the air over it whatever the wind
                         // brings; in winter sea air stays mild far inland.
@@ -1153,14 +1235,40 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         let off = if ocean_c[i] { sea.ocean[i] } else { wa * sea.cur_a[i] * sea.mar_a[i] + (1.0 - wa) * sea.cur_b[i] * sea.mar_b[i] };
                         let sw = band_interp(&swing_l, lat) + 1.0;
                         let winter_w = (-al / sw).clamp(0.0, 1.0);
-                        // High-latitude continental cooling is concentrated in winter
-                        // (snow cover and shallow radiative inversions), not summer;
-                        // deep interiors far from oceans cool much further (ice sheets
-                        // already have their own dome height and steeper lapse rate).
-                        let cooling = cp.continental_cooling * smoothstep(32.0, 62.0, abs_lat);
-                        let cont_shift = cooling * (0.45 + 0.85 * winter_w) * (band_interp(&sea.cbar, lat) - cont);
+                        // Winter continental cooling has two layers (ice sheets
+                        // already have their own dome height and steeper lapse):
+                        // 1. A synoptic winter cold dome that grows downwind along
+                        //    the winter wind (`fetch_m`) over large mid-to-high
+                        //    latitude continents (snow albedo + clear subsiding
+                        //    anticyclonic skies), making continental interiors and
+                        //    east sides much colder than upwind west sides. In
+                        //    summer up to 22% of it stays (growing from 30° to 54°):
+                        //    snowmelt, wet soil and convective cloud keep the
+                        //    interiors cooler than the dry land energy balance
+                        //    (`anom_l`) would make them. This summer part is zero in winter.
+                        // 2. A shallow local radiative inversion in deep polar
+                        //    interiors far from the sea, applied after advection.
+                        let cool_k = (cp.continental_cooling / 12.0).max(0.0);
                         let not_sheet = 1.0 - sheet_v;
-                        inv[i] = -WINTER_INVERSION_C * (cp.continental_cooling / 12.0).max(0.0) * land * not_sheet * (1.0 - coast_ocean[i]) * smoothstep(50.0, 65.0, abs_lat) * smoothstep(0.74, 0.94, cont) * winter_w;
+                        let summer_w = (al / sw).clamp(0.0, 1.0);
+                        let dome_season = winter_w + 0.22 * smoothstep(30.0, 54.0, abs_lat) * summer_w;
+                        let cold_dome = -WINTER_DOME_C
+                            * cool_k
+                            * land
+                            * not_sheet
+                            * smoothstep(24.0, 46.0, abs_lat)
+                            * smoothstep(0.20, 0.85, land_mass[i])
+                            * smoothstep(0.45, 0.92, fetch_m)
+                            * dome_season;
+                        inv[i] = -WINTER_INVERSION_C
+                            * cool_k
+                            * land
+                            * not_sheet
+                            * (1.0 - coast_ocean[i])
+                            * smoothstep(58.0, 67.0, abs_lat)
+                            * smoothstep(0.50, 0.82, land_mass[i])
+                            * smoothstep(0.74, 0.92, fetch_m)
+                            * winter_w;
                         // Dry ground cannot cool by evaporation: hotter, most of all in summer.
                         let heat = dry.map_or(0.0, |d| {
                             let summer = (0.5 + 0.5 * al / sw).clamp(0.0, 1.0);
@@ -1169,13 +1277,23 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                             let thawed = smoothstep(2.0, 14.0, band_interp(&mix_ann, lat) + a);
                             cp.dry_heat * land * thawed * (dry * (DRY_HEAT_MEAN_C + DRY_HEAT_SWING_C * (2.0 * summer - 1.0)) - (1.0 - dry) * WET_LAND_COOL_C)
                         });
-                        band_interp(&mix_ann, lat) + cont_shift + a + off + heat
+                        band_interp(&mix_ann, lat) + cold_dome + a + off + heat
                     })
                     .collect();
                 // The wind carries warmth and cold with it; shallow surface
                 // radiative inversions form locally under clear winter skies.
                 let carried = match winds {
-                    Some(w) => advect_temperature(coarse, &w[m], &dir_in, &local, &water_frac, spacing_km),
+                    Some(w) => {
+                        let summer_w: Vec<f64> = (0..nc)
+                            .map(|i| {
+                                let lat = coarse.lat[i];
+                                let al = band_interp(&anom_l[m], lat);
+                                let sw = band_interp(&swing_l, lat) + 1.0;
+                                (al / sw).clamp(0.0, 1.0)
+                            })
+                            .collect();
+                        advect_temperature(coarse, &w[m], &dir_in, &local, &water_frac, &summer_w, spacing_km)
+                    },
                     None => local,
                 };
                 (0..nc)
@@ -1212,8 +1330,12 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
     };
     let sheet_c: Vec<f64> = (0..nc)
         .map(|i| {
-            let warmest = (0..12).map(|m| t0[m][i] as f64).fold(f64::MIN, f64::max) - lapse_plateau * broad_c[i] - lapse * (h_c[i] - broad_c[i]);
-            (1.0 - water_frac[i]) * (1.0 - smoothstep(-3.0, 3.0, warmest))
+            let elev_drop = lapse_plateau * broad_c[i] + lapse * (h_c[i] - broad_c[i]);
+            let warmest = (0..12).map(|m| t0[m][i] as f64).fold(f64::MIN, f64::max) - elev_drop;
+            let ann = (0..12).map(|m| t0[m][i] as f64).sum::<f64>() / 12.0 - elev_drop;
+            // Bare-soil t0 overestimates polar summer peaks; polar land with a
+            // deeply frozen annual mean stays glaciated through summer as well.
+            (1.0 - water_frac[i]) * (1.0 - smoothstep(-3.0, 3.0, warmest.min(ann + 20.0)))
         })
         .collect();
     // An ice sheet's surface is the ice, not the ground under it: thick in
@@ -1236,9 +1358,10 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
     let h_smooth = smooth(coarse, &h_c);
     let h_oro: Vec<f64> = (0..nc).map(|i| 0.65 * h_c[i] + 0.35 * h_smooth[i]).collect();
     type WindSet = (Vec<Vec<f32>>, Vec<Vec<Vec3>>, Vec<Vec<Vec3>>, Vec<Vec<Vec3>>);
+    let barriers = super::wind::barriers(p, coarse, &h_c);
     let winds_for = |t_sl: &[Vec<f32>], t_itcz: &[Vec<f32>]| -> WindSet {
         let line = local_itcz(p, coarse, t_itcz, &h_c, &water_frac, cp.monsoon);
-        let (ms, syn) = super::wind::dynamic_winds(p, coarse, &grad, &belt_winds(Some(&line)), t_sl, &h_c, &water_frac);
+        let (ms, syn) = super::wind::dynamic_winds(p, coarse, &grad, &belt_winds(Some(&line)), t_sl, &h_c, &water_frac, &barriers);
         let unit = ms.iter().map(|w| w.iter().map(|v| *v * (1.0 / super::wind::W_REF)).collect()).collect();
         (line, ms, syn, unit)
     };
@@ -1534,7 +1657,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         // Rain grows steeply with relative humidity: hot,
                         // dry air keeps what little vapour it has.
                         let humid = (v / sat[i]).min(1.2);
-                        let ready = showery[i] * humid * humid + (1.0 - showery[i]) * smoothstep(0.55, 1.0, humid);
+                        let ready = showery[i] * humid * humid + (1.0 - showery[i]) * smoothstep(LAYERED_RAIN_RH.0, LAYERED_RAIN_RH.1, humid);
                         let r = (v * rain_rate[i] * ready).min(0.6 * v);
                         v -= r;
                         // Air that cools (climbing, or moving over colder
@@ -1826,7 +1949,7 @@ const HOT_DEMAND: f32 = 1.0;
 /// current (Gulf Stream, Kuroshio), the warm subpolar drift and the cold
 /// current down subpolar west coasts (Labrador, Oyashio).
 const WBC_WARM: f64 = 1.2;
-const SUBPOLAR_WARM: f64 = 1.5;
+const SUBPOLAR_WARM: f64 = 1.75;
 const SUBPOLAR_COLD: f64 = 1.2;
 const RAIN_RATE: f64 = 0.05;
 /// Share of a typical cell's water that a wind of `W_REF` carries on per pass.
@@ -1877,6 +2000,9 @@ const CLOUD_DRY_M: f64 = 1000.0;
 /// Share of cloud water that rains out per transport pass; the rest drifts on
 /// with the wind, so rain from cooling air spreads downwind.
 const CLOUD_FALLOUT: f64 = 0.5;
+/// Relative humidity over which cold air (layered cloud, snow) goes from not
+/// raining at all to raining at its full rate.
+const LAYERED_RAIN_RH: (f64, f64) = (0.40, 0.90);
 
 /// Monthly precipitation approaches this (mm) at the very wettest places.
 const RAIN_MONTH_MAX_MM: f32 = 2500.0;
@@ -2011,15 +2137,18 @@ fn foehn_warming(g: &Grid, wind: &[Vec3], h: &[f64], precip: &[f32], strength: f
 }
 
 /// Distance (km) over which air keeps the temperature it came with, at a wind
-/// of `W_REF`, over land and over sea (the sea reshapes the air above it faster).
-const CARRY_LAND_KM: f64 = 700.0;
-const CARRY_SEA_KM: f64 = 300.0;
+/// of `W_REF`, over land (longer under stable winter air masses than over a
+/// sun-heated convective summer boundary layer) and over sea.
+const CARRY_LAND_WINTER_KM: f64 = 950.0;
+const CARRY_LAND_SUMMER_KM: f64 = 700.0;
+const CARRY_SEA_KM: f64 = 320.0;
 
 /// One month's temperatures with the wind's carrying: each cell settles between
 /// its own local temperature and that of the air arriving from upwind, the
 /// more so the stronger the wind. Cold continental air reaches the coasts it
-/// blows off, and mild air the lands it blows onto.
-fn advect_temperature(g: &Grid, wind: &[Vec3], dir_in: &[Vec3], local: &[f64], water_frac: &[f64], spacing_km: f64) -> Vec<f64> {
+/// blows off, and mild air the lands it blows onto. `summer_w` (0 in winter,
+/// 1 at the height of summer) shortens the carry over land.
+fn advect_temperature(g: &Grid, wind: &[Vec3], dir_in: &[Vec3], local: &[f64], water_frac: &[f64], summer_w: &[f64], spacing_km: f64) -> Vec<f64> {
     let n = g.len();
     let (off, idx) = g.neighbor_csr();
     // Inflow weight of each neighbour, normalised per cell.
@@ -2039,7 +2168,8 @@ fn advect_temperature(g: &Grid, wind: &[Vec3], dir_in: &[Vec3], local: &[f64], w
             for e in range {
                 wt[e] /= sum;
             }
-            let reach = CARRY_LAND_KM + (CARRY_SEA_KM - CARRY_LAND_KM) * water_frac[i];
+            let carry_land = CARRY_LAND_WINTER_KM + (CARRY_LAND_SUMMER_KM - CARRY_LAND_WINTER_KM) * summer_w[i];
+            let reach = carry_land + (CARRY_SEA_KM - carry_land) * water_frac[i];
             kappa[i] = reach * wind[i].len().min(2.0) / spacing_km;
             kmax = kmax.max(kappa[i]);
         }
