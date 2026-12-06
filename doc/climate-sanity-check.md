@@ -389,3 +389,25 @@ Longer reaches fix more of the interiors but drown the tropical highlands: vapou
 
 **Still wrong.** Central Asia gets about half its real rain, the Chaco a fifteenth, and the Horn of Africa four to five times its rain; tropical highlands are too wet. Going further needs, in this order: orographic rain that removes the climbing air's lower layers once (not per pass), so the reach can be lengthened; monthly (not yearly) upwelling for the Somali coast; and a real low-level jet for the Chaco and the Horn, which the diagnostic wind model cannot make.
 
+---
+
+## 7. Tried for the Horn of Africa and Not Kept
+
+**Monthly upwelling.** Upwelling followed each month's wind (60% from the month, 40% from the month before), with the year's strength kept and 60% of it seasonal (the rest stays all year as the cold current along the coast). The sea seasons came out as on Earth: the Somali coast at 5–9°N about 2.3 °C colder in July and slightly warm in winter, Ghana and the Canaries cold in summer, Peru cold all year. But the sea off Mogadishu (2°N) hardly upwells at any setting (also with the upwelling fade moved from 1–5° to 0–4° from the equator), and the winter-rain coasts lost their cold water in the rainy season:
+
+| Station (level 7) | Real | Kept model | Monthly upwelling |
+| :--- | ---: | ---: | ---: |
+| Mogadishu | 430 | 2044 | 2162 |
+| Jakarta | 1800 | 458 | 973–1143 |
+| Lima | 10 | 616 | 485 |
+| Casablanca | 420 | 783 | 891 |
+| San Francisco | 600 | 858 | 965 |
+| Cape Town | 515 | 447 | 578 |
+| Köppen group / exact | — | 70% / 37% | 68% / 34% |
+
+Applying the monthly strength with a monthly cap instead (no persistent part) was worse: the cap trimmed the summer peaks, so Benguela's yearly cold fell from -6.0 to -3.6 °C and every eastern-boundary coast got wetter. The code is kept as a comment beside `currents` in `climate.rs`.
+
+**Onshore-only monsoon uncapping.** Lifting the trade-wind cap only for monsoon westerlies that blow in from the sea (not along a coast, as the Somali monsoon does) changed nothing: Mogadishu 2044 → 2042 mm. The cap does little there; the cell lies within a few degrees of the rain band all year, with humid sea air and year-round tropical convection.
+
+**Conclusion.** Equatorial East Africa is dry on Earth because of the descending branch of the Walker circulation over the western Indian Ocean and the divergent Somali low-level jet. The diagnostic wind model has neither; a fix would have to add one of them as an explicit process rather than tune what exists.
+

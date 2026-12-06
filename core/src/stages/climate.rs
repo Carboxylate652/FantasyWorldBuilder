@@ -887,6 +887,43 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
         let cold = smooth(coarse, &cold);
         (0..nc).map(|i| if ocean_c[i] { warm[i] - cp.ocean_current_c * cold[i] } else { 0.0 }).collect()
     };
+    // Legacy, not used: upwelling that follows each month's wind. Tried for
+    // the Horn of Africa and dropped (see doc/climate-sanity-check.md,
+    // section 7): it gave the coasts realistic sea seasons (the Somali coast
+    // cold in July, Ghana and the Canaries in summer) but left Mogadishu as
+    // wet as before and cost Earth's Köppen match (70%/37% -> 68%/34%), as
+    // winter-rain coasts lost their cold water in the rainy season.
+    // To restore it: `currents` returns (annual, monthly); SeaAir gains
+    // `ocean_m: Vec<Vec<f64>>`; `temperatures` uses `sea.ocean_m[m][i]` for
+    // sea cells; `sea_air` carries the means of months [10, 11, 0, 1, 2, 3]
+    // and [4, 5, 6, 7, 8, 9] of `ocean_m` inland as the two half-years; and
+    // the moisture solve's cold coast uses this month's current:
+    //     let cur_now = if ocean_c[i] { sea.ocean_m[m][i] * mar[i] }
+    //         else { wa * sea.cur_a[i] * sea.mar_a[i] + (1.0 - wa) * sea.cur_b[i] * sea.mar_b[i] };
+    //     let cold_coast = (1.0 + 0.2 * cur_now.min(0.0)).clamp(0.15, 1.0);
+    // The cold part of `currents` becomes (UPWELL_NOW = 0.6, UPWELL_SEASONAL = 0.6;
+    // `site[i]` is the coriolis * open * zone * coast factor of the cold part above):
+    //     let nm = winds.len();
+    //     let drive: Vec<Vec<f64>> = winds.iter().map(|w| (0..nc).map(|i| if site[i] <= 0.0 { 0.0 } else {
+    //         (w[i].cross(coarse.pos[i]) * coarse.lat[i].signum()).dot(offshore[i]).max(0.0) * w[i].len()
+    //     }).collect()).collect();
+    //     // The year's upwelling is set by the year's drive; part of it stays all
+    //     // year (the cold current carries it along the coast), the rest follows
+    //     // the months' drive with a lag of a few weeks.
+    //     let monthly: Vec<Vec<f64>> = (0..nm).map(|m| {
+    //         let prev = (m + nm - 1) % nm;
+    //         let cold: Vec<f64> = (0..nc).map(|i| {
+    //             let mean = drive.iter().map(|d| d[i]).sum::<f64>() / nm as f64;
+    //             if site[i] <= 0.0 || mean <= 0.0 { return 0.0; }
+    //             let year = (UPWELL_GAIN * mean).min(UPWELL_MAX) * site[i];
+    //             let now = (UPWELL_NOW * drive[m][i] + (1.0 - UPWELL_NOW) * drive[prev][i]) / mean;
+    //             year * (1.0 - UPWELL_SEASONAL + UPWELL_SEASONAL * now)
+    //         }).collect();
+    //         let cold = smooth(coarse, &cold);
+    //         (0..nc).map(|i| if ocean_c[i] { warm[i] - cp.ocean_current_c * cold[i] } else { 0.0 }).collect()
+    //     }).collect();
+    //     let annual: Vec<f64> = (0..nc).map(|i| monthly.iter().map(|v| v[i]).sum::<f64>() / nm as f64).collect();
+    //     (annual, monthly)
     // First guess from the belt winds (sea ice is set from it).
     let current_c = currents(&wind_zonal);
 
