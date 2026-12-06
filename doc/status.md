@@ -1,6 +1,6 @@
 # Status: what is implemented and what is not
 
-Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.md`). Last updated after 0.4.0 (climate model 18 on `master-3sczxa`).
+Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.md`). Last updated after 0.4.0 (climate model 19 on `master-3sczxa`).
 
 ## Roadmap milestones
 
@@ -43,7 +43,7 @@ Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.
 
 ## Known limitations
 
-- **Climate** is plausible, not exact. On NOAA ETOPO terrain: January off by 3.1 °C and July by 3.1 °C on average, annual rain by a typical factor of 1.7. Delhi, the Chaco and the Horn of Africa are wrong. The Chaco core gets about a sixth of its rain: the Andes jet reaches it, but its air there is no moister than a desert heat low's, so the single-layer moisture solve cannot rain out its convergence without wetting deserts (`climate-sanity-check.md` sections 13 and 14). Central Asia gets about two thirds of its rain, tropical highlands such as Mexico City are too wet, Arabian summers too cool; most humid subtropical places still come out with dry winters (Wuhan, Sydney, Brisbane, Dallas); New York and Tashkent winters too cold, Seoul and Kazakh winters too mild, southern summer coasts such as Melbourne too warm.
+- **Climate** is plausible, not exact. On NOAA ETOPO terrain: January off by 3.1 °C and July by 3.1 °C on average, annual rain by a typical factor of 1.7. Delhi, the Chaco and the Horn of Africa are wrong. The Chaco core gets about a sixth of its rain: the Andes jet reaches it, but its air there is no moister than a desert heat low's, so the single-layer moisture solve cannot rain out its convergence without wetting deserts (`climate-sanity-check.md` sections 13 and 14). Central Asia gets about two thirds of its rain, tropical highlands such as Mexico City are too wet, Arabian summers too cool; most humid subtropical places still come out with dry winters (Wuhan, Sydney, Brisbane, Dallas); New York and Tashkent winters too cold, Seoul and Kazakh winters too mild, southern summer coasts such as Melbourne too warm, and southern subtropical winters 4–6 °C too cold (Brasília, Johannesburg, Windhoek, Asunción, Buenos Aires).
 - **Plates** move randomly unless pinned with arrows, so some seeds have few collision ranges.
 - **Grid level 7** gives fertile provinces only a few cells; use level 8 (default) or 9 for province maps.
 - **Export** takes about 28 s and ~800 MB peak at 8192 × 4096 with the province clean-up; a handful of island provinces stay in several pieces (cut by a channel in the heightmap).

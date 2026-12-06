@@ -787,3 +787,44 @@ Both tests pass with the model 17 and model 18 climates.
 - **The second full pass** makes Asunción drier, not wetter, and doubles the climate step (22 → 44 s at level 7). The Chaco's dryness is the full solve's own balance, not left over from the rough pass.
 
 **Conclusion.** In a single-layer solve, the Chaco low and a desert heat low have the same vapour, temperature and convergence, so rain from convergence cannot be added to one without the other. What keeps the Chaco dry is low humidity along the whole jet as it enters the hot interior, dry soil all year, and the southerly winter wind, not the deleted convergence. #24's two-layer option (a moist boundary layer under the free air, with deep convection only where the boundary layer's moist static energy beats the free air's) is the way to tell them apart. Within the current solve, the next lever is the winter northerly flow (section 13).
+
+## 15. Asunción's Winter Wind (`master-3sczxa`, climate model 19)
+
+**Diagnosis** (section 13: from May to August Asunción's wind blows from the south). A debug build printed each term of the wind solve at Asunción in July (level 7):
+- The belt wind is a west-north-westerly (2.65 m/s east, 0.53 m/s south) coming off the Andes. The thermal wind adds 0.6 m/s northward.
+- Section 8's turn runs wind that comes down from a high range along the range, toward lower pressure. Asunción lies in the middle of the model's winter high over the continent. Its July air in the wind solve is 9.5 °C below the zonal mean, so the pressure there is about 4 hPa above it and nearly level.
+- Along the range, pressure falls northward by only about 0.15 hPa per 1,000 km. That was still more than a tenth of the (tiny) total gradient, so it counted, and the wind turned north: a southerly of 2.1 m/s, carrying Argentine air.
+- With so weak a push, the turn should follow the belt wind's north–south direction, as section 8 intended for flat pressure. At Asunción in winter that direction is poleward: a northerly.
+
+**Change (`core/src/stages/wind.rs`).** The pressure along a range now steers the turn only if it would drive at least 0.5 m/s of flow in the solver's own friction–Coriolis balance (`BARRIER_PUSH_MS`), besides being a tenth of the gradient as before. A weaker push counts as flat.
+- **The speed form** sets the bar at about 0.15 hPa per 1,000 km near the equator, where even weak gradients drive the flow, and about 0.4 hPa at 25°. At level 7 it reverses the turn on about 2,100 strongly turned land cells and months, most in the Amazon, India and around Asunción. Even so, only Asunción and Houston change by 0.3 °C or more.
+- **A fixed gradient bar** of 0.7 hPa per 1,000 km reversed the turn on 5,200 such cells and months.
+- **0.75 and 1.0 m/s** also turn August northerly and help São Paulo's July (−4.1 → −2.8 °C at 1.0 m/s), but cost exact classes: Yaoundé (Aw → Am, on a 2% rain change), and São Paulo turns Cwa at 1.0 m/s.
+- **Turning every westerly that comes off a range poleward** (a lee-trough rule) made Houston's January 7.9 °C too warm (Aw).
+
+**Results** (133 stations; the clean build reproduces the tuned run exactly):
+
+| World / climate level | Model 18: Jan / Jul MAE, rain factor (bias), zonal rain, Köppen | Model 19 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 3.05 / 3.06 °C, x1.71 (x1.05), x1.41, 78% / 46% | 3.06 / 3.05 °C, x1.71 (x1.05), x1.40, 78% / 46% |
+| 7 / 6 | 3.05 / 3.04 °C, x1.71 (x1.06), x1.40, 75% / 40% | 3.06 / 3.03 °C, x1.71 (x1.06), x1.40, 75% / **41%** |
+| 8 / 7 | 2.98 / 3.04 °C, x1.73 (x1.04), x1.40, 77% / 41% | 2.98 / 3.03 °C, x1.73 (x1.03), x1.40, 77% / **42%** |
+| 8 / 8 | 3.02 / 3.10 °C, x1.74 (x1.06), x1.42, 76% / 40% | 3.02 / 3.09 °C, x1.74 (x1.05), x1.42, 76% / 40% |
+
+| Asunción, level 7 | May | June | July | August |
+| :--- | ---: | ---: | ---: | ---: |
+| Northward wind, model 18 (m/s) | +1.9 | +1.4 | +2.1 | +1.4 |
+| Northward wind, model 19 (m/s) | +2.0 | **−1.1** | **−2.1** | +1.5 |
+| Temperature, model 18 / 19 (°C; real ≈ 18 in July) | 17.2 / 17.3 | 12.1 / 13.2 | 11.0 / 12.5 | 13.7 / 14.5 |
+
+- **Asunción's July error** shrinks at every level: −7.0 → −5.5 °C (7/7), −6.7 → −5.4 (7/6), −6.5 → −5.5 (8/7), −6.7 → −5.2 (8/8). Its rain rises a little: 193 → 204 mm at level 7 (July 4 → 12 mm).
+- **Mexico City** becomes Cwb (right) at 7/6 and 8/7.
+- **Other changes of 0.3 °C or more:** Houston's January +1.4 → +1.9 °C (+1.5 → +2.2 at 8/8). At 8/8 also Riyadh's July −11.1 → −11.8 and São Paulo's July −4.2 → −3.6.
+- **Land shares** are unchanged at all four levels. **Generated worlds** (seeds 1–3) move by at most 1 point (seed 2: A 21 → 20).
+
+**Still wrong.**
+- **The northerly brings cold air too.** The model's southern subtropics are too cold in winter across the board (July errors at level 7: Brasília −6.4 °C, Johannesburg −6.2, Windhoek −6.0, Asunción −5.5, Buenos Aires −5.2, Darwin −5.1, São Paulo −4.0). At Asunción, the July local balance is the band's 23.6 °C, a continental anomaly of −7.5 (the all-land July anomaly of −8.4 at 25° S, at continentality 0.84), dry ground −2.9 (dryness 0.8), the sea-current offset −0.7 and a slight cold dome (−0.2). That gives 12.4 °C before the wind carries it. The continental anomaly is the winter side of section 13's southern swing.
+- **May and August stay southerly.** In August the push along the range is above the bar (it turns at 0.75 m/s). That push comes from the model's cold winter high, so it should weaken once the cold is fixed.
+- **Asunción's rain** is still about a seventh of its real total (204 mm).
+
+**Next.** Asunción's winter now needs the southern subtropics' winter cold fixed. That is the temperature model's southern swing (section 13), not the wind.
