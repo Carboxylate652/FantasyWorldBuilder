@@ -1241,13 +1241,17 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         //    the winter wind (`fetch_m`) over large mid-to-high
                         //    latitude continents (snow albedo + clear subsiding
                         //    anticyclonic skies), making continental interiors and
-                        //    east sides much colder than upwind west sides (with a
-                        //    small residual snow-thaw cooling in high-latitude summers).
+                        //    east sides much colder than upwind west sides. In
+                        //    summer up to 22% of it stays (growing from 30° to 54°):
+                        //    snowmelt, wet soil and convective cloud keep the
+                        //    interiors cooler than the dry land energy balance
+                        //    (`anom_l`) would make them. This summer part is zero in winter.
                         // 2. A shallow local radiative inversion in deep polar
                         //    interiors far from the sea, applied after advection.
                         let cool_k = (cp.continental_cooling / 12.0).max(0.0);
                         let not_sheet = 1.0 - sheet_v;
-                        let dome_season = winter_w + 0.08 * smoothstep(42.0, 58.0, abs_lat) * (1.0 - winter_w);
+                        let summer_w = (al / sw).clamp(0.0, 1.0);
+                        let dome_season = winter_w + 0.22 * smoothstep(30.0, 54.0, abs_lat) * summer_w;
                         let cold_dome = -WINTER_DOME_C
                             * cool_k
                             * land
@@ -1279,7 +1283,17 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                 // The wind carries warmth and cold with it; shallow surface
                 // radiative inversions form locally under clear winter skies.
                 let carried = match winds {
-                    Some(w) => advect_temperature(coarse, &w[m], &dir_in, &local, &water_frac, spacing_km),
+                    Some(w) => {
+                        let summer_w: Vec<f64> = (0..nc)
+                            .map(|i| {
+                                let lat = coarse.lat[i];
+                                let al = band_interp(&anom_l[m], lat);
+                                let sw = band_interp(&swing_l, lat) + 1.0;
+                                (al / sw).clamp(0.0, 1.0)
+                            })
+                            .collect();
+                        advect_temperature(coarse, &w[m], &dir_in, &local, &water_frac, &summer_w, spacing_km)
+                    },
                     None => local,
                 };
                 (0..nc)
@@ -2123,15 +2137,18 @@ fn foehn_warming(g: &Grid, wind: &[Vec3], h: &[f64], precip: &[f32], strength: f
 }
 
 /// Distance (km) over which air keeps the temperature it came with, at a wind
-/// of `W_REF`, over land and over sea (the sea reshapes the air above it faster).
-const CARRY_LAND_KM: f64 = 950.0;
+/// of `W_REF`, over land (longer under stable winter air masses than over a
+/// sun-heated convective summer boundary layer) and over sea.
+const CARRY_LAND_WINTER_KM: f64 = 950.0;
+const CARRY_LAND_SUMMER_KM: f64 = 700.0;
 const CARRY_SEA_KM: f64 = 320.0;
 
 /// One month's temperatures with the wind's carrying: each cell settles between
 /// its own local temperature and that of the air arriving from upwind, the
 /// more so the stronger the wind. Cold continental air reaches the coasts it
-/// blows off, and mild air the lands it blows onto.
-fn advect_temperature(g: &Grid, wind: &[Vec3], dir_in: &[Vec3], local: &[f64], water_frac: &[f64], spacing_km: f64) -> Vec<f64> {
+/// blows off, and mild air the lands it blows onto. `summer_w` (0 in winter,
+/// 1 at the height of summer) shortens the carry over land.
+fn advect_temperature(g: &Grid, wind: &[Vec3], dir_in: &[Vec3], local: &[f64], water_frac: &[f64], summer_w: &[f64], spacing_km: f64) -> Vec<f64> {
     let n = g.len();
     let (off, idx) = g.neighbor_csr();
     // Inflow weight of each neighbour, normalised per cell.
@@ -2151,7 +2168,8 @@ fn advect_temperature(g: &Grid, wind: &[Vec3], dir_in: &[Vec3], local: &[f64], w
             for e in range {
                 wt[e] /= sum;
             }
-            let reach = CARRY_LAND_KM + (CARRY_SEA_KM - CARRY_LAND_KM) * water_frac[i];
+            let carry_land = CARRY_LAND_WINTER_KM + (CARRY_LAND_SUMMER_KM - CARRY_LAND_WINTER_KM) * summer_w[i];
+            let reach = carry_land + (CARRY_SEA_KM - carry_land) * water_frac[i];
             kappa[i] = reach * wind[i].len().min(2.0) / spacing_km;
             kmax = kmax.max(kappa[i]);
         }

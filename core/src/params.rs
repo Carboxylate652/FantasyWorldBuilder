@@ -143,7 +143,8 @@ pub struct ClimateParams {
     /// of a large continent, far downwind of open ocean, is about 16 °C colder
     /// in midwinter (from about 46° poleward, fading to nothing at 24°; the
     /// wind carries it on to east coasts), and deep polar interiors up to
-    /// 20 °C more. 0 turns it off.
+    /// 20 °C more. In summer the same interiors stay up to about 3.5 °C
+    /// cooler (from about 30° poleward). 0 turns it off.
     pub continental_cooling: f64,
     /// Dry ground swings further with the seasons than moist ground (1 = a
     /// desert summer about 9 °C hotter and its winter 4 °C colder).

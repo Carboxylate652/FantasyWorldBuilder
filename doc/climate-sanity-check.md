@@ -521,3 +521,53 @@ Tried and not kept: smoothing the blocking terrain without a height floor (Europ
 At the default levels: July MAE 3.3 °C, rain factor `x1.91` (bias `x0.98`), zonal temperature error 2.3 °C, land shares `14/32/20/20/14`. Against `v0.4.0`: January 4.3 → 2.9 °C, July 3.1 → 3.3 °C, Köppen 70% / 37% → 75% / 39%. Rain by region barely moves (Central Asia `x0.58`, Chaco `x0.20`): colder winters do not bring Central Asia its missing rain. Generated worlds change by at most 2 points in a land share, except seed 3, where the new ice-sheet test turns the cold rim of its polar continents from Dfd/ET into ice cap (D 23 → 15, E 16 → 22).
 
 **Still wrong.** Tashkent stays about 4 °C too cold (its air crosses the Hindu Kush, and the cold dome reaches 41°N to give East Asia its cold), New York about 7 °C too cold (cold carried from the Canadian dome), Seoul 7 °C too warm, and Reykjavik and Svalbard sit in polar-easterly outflow from the Greenland ice cap. July is 0.2 °C worse than in `v0.4.0` on average: the old cooling term also warmed continental summers.
+
+## 10. Summer Interiors (`master-3sczxa`, climate model 16)
+
+**Diagnosis** (issue #23). After section 9, continental interiors were too hot in July: Winnipeg +7.8 °C, Ulaanbaatar +4.7, Irkutsk +5.1. Some Julys near cool coasts were too cool: Phoenix −6.4, Lisbon −1.9. There were two causes:
+- **No summer cooling of interiors.** Section 9 dropped the summer half of `v0.4.0`'s continental term. The all-land energy balance (`anom_l`) has no snowmelt, soil moisture or summer cloud, so it puts land near 50°N at about +25 °C in July. The cold dome's summer residual (8%, from 42°) was too small to make up for it, and it also leaked into January at high latitudes.
+- **The same carry over land in every season.** At 950 km, cool sea air reached far inland in summer (Phoenix's own temperature is 34.9 °C, carried down to 29.4). A sun-heated convective boundary layer resets incoming air much sooner than a stable winter air mass.
+
+**Changes (`core/src/stages/climate.rs`).**
+- **Summer residual of the cold dome:** `0.22 × smoothstep(30°, 54°) × summer_w`, where `summer_w = (al / sw)` clamped to 0–1. It uses the same land, land-mass and fetch gates as the winter dome, so oceans and west coasts are untouched. It is exactly 0 in winter: Northern Hemisphere Januaries stay within 0.1 °C.
+- **Seasonal carry over land:** 950 km in winter (`CARRY_LAND_WINTER_KM`) and 700 km at the height of summer (`CARRY_LAND_SUMMER_KM`), blended by `summer_w`. The carry over sea stays at 320 km.
+
+Tried and not kept:
+- **A summer carry of 550 km.** It gave Phoenix −4.2 and Köppen 75% / 42%. But the Southern Hemisphere mid-latitude January error went from 3.56 to 4.43 °C, against 4.02 at 700 km: Santiago +5.6, Adelaide +6.6 and Melbourne +8.2 were already too warm.
+- **Gating the summer cooling on `cont` instead of the fetch.** It scored much the same (76% / 42%), but Moscow's July came out 1.6 °C too cool.
+
+| Station (Jul, °C) | Real | Model 15 | Model 16 |
+| :--- | ---: | ---: | ---: |
+| Winnipeg | 19.5 | 27.3 | **20.5** |
+| Ulaanbaatar | 18.0 | 22.7 | **19.1** |
+| Irkutsk | 18.3 | 23.4 | **20.9** |
+| Novosibirsk | 19.5 | 21.9 | 18.7 |
+| Astana | 20.8 | 22.8 | 19.4 |
+| Chicago | 24.0 | 26.4 | **24.6** |
+| Phoenix | 35.0 | 28.6 | 29.9 |
+| Salt Lake City | 26.5 | 21.2 | 22.9 |
+| Lisbon | 23.5 | 21.6 | **22.1** (Csa, right again) |
+| Kyiv | 20.5 | 22.3 | 21.9 (Dfb, right again) |
+| Yakutsk | 19.5 | 18.5 | 16.7 (Dwb → BSk) |
+| Fairbanks | 17.0 | 19.1 | 20.4 |
+
+**Results** (133 stations):
+
+| World / climate level | Model 15: Jan / Jul MAE, Köppen | Model 16 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 2.96 / 3.32 °C, 75% / 39% | 3.01 / **3.12 °C**, 74% / **41%** |
+| 7 / 6 | 2.97 / 3.32 °C, 71% / 35% | 3.01 / **3.11 °C**, 70% / 35% |
+| 8 / 7 | 2.88 / 3.30 °C, 72% / 36% | 2.93 / **3.10 °C**, 71% / 35% |
+| 8 / 8 | 2.93 / 3.36 °C, 73% / 33% | 2.98 / **3.17 °C**, 72% / 33% |
+
+- **July** gains about 0.2 °C at every level. At level 7/7, the 53 Northern Hemisphere mid-latitude stations (30–60°) go from 2.90 to 2.35 °C.
+- **The cost** is about 0.05 °C in January, all of it in the Southern Hemisphere summer: its 10 mid-latitude stations go from 3.56 to 4.02 °C.
+- **Köppen group** drops one point at every level, mostly from Yakutsk turning semi-arid (BSk). The exact class rises at level 7/7 only.
+- **Rain and the zonal scores** are unchanged.
+- **Generated worlds** (seeds 1–3) move by at most 1 point in a land share.
+
+**Still wrong.**
+- Phoenix and Salt Lake City are still 4–5 °C too cool in July.
+- Lanzhou and Urumqi are still 5–7 °C too hot.
+- The Southern Hemisphere summer coasts are too warm: Melbourne +7.7, Adelaide +6.0.
+- New York is unchanged at −6.8 °C in January. It needs coastal mixing weighted by open-ocean warmth (issue #23), left for a follow-up.
