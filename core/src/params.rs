@@ -139,9 +139,11 @@ pub struct ClimateParams {
     pub ocean_current_c: f64,
     /// How far maritime air reaches inland along the wind (km).
     pub maritime_reach_km: f64,
-    /// How much colder over the year a continental interior is than a
-    /// sea-facing place at the same high latitude (°C, from 62° poleward;
-    /// fades to nothing at 30°).
+    /// Winter cold of continental interiors (°C scale). At 12 the winter air
+    /// of a large continent, far downwind of open ocean, is about 16 °C colder
+    /// in midwinter (from about 46° poleward, fading to nothing at 24°; the
+    /// wind carries it on to east coasts), and deep polar interiors up to
+    /// 20 °C more. 0 turns it off.
     pub continental_cooling: f64,
     /// Dry ground swings further with the seasons than moist ground (1 = a
     /// desert summer about 9 °C hotter and its winter 4 °C colder).

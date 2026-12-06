@@ -103,6 +103,17 @@ const MARITIME_ANY_SIDE: f64 = 0.18;
 /// Distance (km) over which winter air crossing flat land cools into a deep
 /// continental air mass (sets east-vs-west winter asymmetry across large continents).
 const DEEP_FETCH_KM: f64 = 4400.0;
+/// Terrain smoothing (km) for the deep winter air mass: only ranges broader
+/// than this hold it back.
+const DEEP_BLOCK_SMOOTH_KM: f64 = 250.0;
+/// Broad terrain lower than this (m) does not hold the deep air mass back.
+const DEEP_BLOCK_FLOOR_M: f64 = 800.0;
+/// How strongly broad terrain above DEEP_BLOCK_FLOOR_M strips the deep air
+/// mass's maritime warmth, relative to *Mountains block sea air* for shallow
+/// sea air (4.5: about 2 km of broad range removes 90%).
+const DEEP_BLOCK: f64 = 4.5;
+/// Spread (km) of the ocean-current anomalies across a basin, at every grid level.
+const GYRE_SMOOTH_KM: f64 = 325.0;
 /// The most continental the seasons of a sea cell can be.
 const SEA_SWING_MAX: f64 = 0.4;
 /// How much of the land's own summer warmth a fully maritime place keeps.
@@ -711,11 +722,11 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
             (cp.ocean_current_c * (western_boundary + drift - west_cold), s)
         })
         .collect();
-    // Spread gyre anomalies smoothly across ocean basins (~500 km) so narrow
+    // Spread gyre anomalies smoothly across ocean basins (GYRE_SMOOTH_KM) so narrow
     // subpolar islands and straits do not flip the warm drift to cold water.
     let warm_current_c: Vec<f64> = {
         let mut v: Vec<f64> = gyre.iter().map(|g| g.0).collect();
-        let passes = (500.0 / spacing_km).powi(2).ceil().clamp(2.0, 30.0) as usize;
+        let passes = (GYRE_SMOOTH_KM / spacing_km).powi(2).ceil().clamp(1.0, 400.0) as usize;
         for _ in 0..passes {
             v = (0..nc)
                 .into_par_iter()
@@ -1067,6 +1078,18 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
     // Maritime air (and the offset of the current it crossed) carried inland by one wind field,
     // plus long-range continental wind fetch (`1 - deep_mar`) measuring how far air has crossed
     // land and mountain barriers since leaving open unfrozen ocean.
+    // Broad terrain for the deep winter air mass, above DEEP_BLOCK_FLOOR_M:
+    // only wide, high ranges (the Rockies, the rim of Tibet) strip its
+    // maritime warmth; it passes around, between and over the lower and
+    // narrower ones (the Alps, the Carpathians, the hills of Central Europe).
+    let h_deep: Vec<f64> = {
+        let passes = (DEEP_BLOCK_SMOOTH_KM / spacing_km).powi(2).ceil().clamp(1.0, 400.0) as usize;
+        let mut v = h_c.clone();
+        for _ in 0..passes {
+            v = smooth(coarse, &v);
+        }
+        v.into_iter().map(|x| (x - DEEP_BLOCK_FLOOR_M).max(0.0)).collect()
+    };
     let maritime = |wind: &[Vec3], ice_half: &[f64], current_c: &[f64]| -> (Vec<f64>, Vec<f64>, Vec<f64>) {
         let reach = cp.maritime_reach_km.max(50.0);
         let decay_adv = (-spacing_km / reach).exp();
@@ -1105,11 +1128,11 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
             .flat_map(|i| (nbr_off[i] as usize..nbr_off[i + 1] as usize).map(move |e| (i, e)))
             .map(|(i, e)| (-block_k * (h_c[nbr_idx[e] as usize] - h_c[i]).max(0.0)).exp())
             .collect();
-        // Major mountain cordilleras strip marine warmth from deep winter air
+        // Broad mountain ranges strip marine warmth from deep winter air
         // masses as they cross and descend the lee slope.
         let block_deep: Vec<f64> = (0..nc)
             .flat_map(|i| (nbr_off[i] as usize..nbr_off[i + 1] as usize).map(move |e| (i, e)))
-            .map(|(i, e)| (-0.65 * block_k * (h_c[nbr_idx[e] as usize] - h_c[i]).max(0.0)).exp())
+            .map(|(i, e)| (-DEEP_BLOCK * block_k * (h_deep[nbr_idx[e] as usize] - h_deep[i]).max(0.0)).exp())
             .collect();
         let mut mar = source.clone();
         // Maritime air that reaches a place from any side (sea breezes, passing

@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **Winds along high ranges:** in the tropics and subtropics, low-level wind no longer comes down from a high range upwind; it turns to run along the range toward lower pressure (the low-level jet east of the Andes) under *Mountain blocking*. The western Amazon foothills get about twice the rain they had (Porto Velho 1830 → 2264 mm, real 2200), and Santa Cruz in Bolivia 118 → 408 mm (real 1300).
+- **Winter continentality reworked:** a cold dome grows as winter air crosses a continent from the open ocean (the Siberian and Canadian highs), carried by the wind onto east coasts, with a shallow inversion only in deep polar interiors. It replaces a cooling term that also warmed mid-latitude oceans and west coasts. Only broad, high ranges (the Rockies, the rim of Tibet) keep ocean air from moderating the winter; Europe's lower ranges do not. On Earth's terrain the January error falls from 4.3 to 2.9 °C (Harbin, Vladivostok, Ulaanbaatar, Astana, Chicago and Montreal much closer; Moscow -16 → -9 °C, real -6.5). Polar land with a deeply frozen year now carries an ice sheet (coastal Antarctica; on some generated worlds the cold rim of a polar continent becomes ice cap).
 - **Layered rain and snow** start at 40% relative humidity and reach full rate at 90% (was 55–100%).
-- On Earth's terrain at the default levels: places in the right Köppen group 70% → 74%, exact class 37% → 41%. Still wrong: the Chaco core (Asunción about 90 mm, real 1400) and Central Asia (about half its real rain); tropical highlands such as Mexico City and the coast of Angola are too wet. See `doc/climate-sanity-check.md`, section 8.
+- On Earth's terrain at the default levels: places in the right Köppen group 70% → 75%, exact class 37% → 39%; July error 3.1 → 3.3 °C. Still wrong: the Chaco core (Asunción about 80 mm, real 1400) and Central Asia (about half its real rain); tropical highlands such as Mexico City and the coast of Angola are too wet; New York is too cold and Seoul too warm in winter. See `doc/climate-sanity-check.md`, sections 8 and 9.
 - Climate and everything after it change for the same seed.
 
 ## 0.4.0
