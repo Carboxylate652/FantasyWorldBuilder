@@ -742,3 +742,48 @@ Both tests pass with the model 17 and model 18 climates.
 **Asunción's winter is also a wind error.** From May to August its model wind comes from the south (+1.4 to +2.1 m/s northward), carrying Argentine air. The real prevailing wind there is north-easterly for most of the year. Even with its real rain, its July would still be 6–7 °C too cold.
 
 **Next.** The Chaco's summer heat should go once its rain is right (#24's third item: convergence into the Chaco low). Its winter needs the northerly flow to persist.
+
+## 14. Moisture Convergence of the Low-Level Jet: Tested, Nothing Kept (`master-3sczxa`, climate model 18)
+
+**Question** (the third item of #24's follow-up). The moisture solve carries vapour as a mixing ratio: each pass, what a cell receives is divided by its air mass. So the vapour that converging air piles up is deleted, not rained out. #24 proposed raining it out where a moist low-level jet converges (the Chaco low), gated so that dry desert heat lows stay dry.
+
+**The jet in January** (level 7, from a debug build that prints each term of the budget per pass). Vapour is in the solve's units, where 1 is saturation at 0 °C (about 3.8 g/kg). Excess air is `mass − 1`: the share of a cell's air that arrives each pass beyond what leaves.
+
+| Place | Vapour | Saturation | Humidity | Convergence (×10⁻⁶) | Excess air | January rain (about, mm) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Porto Velho | 3.31 | 6.20 | 0.53 | 4.2 | 1.2% | 345 |
+| Santa Cruz | 2.63 | 7.15 | 0.37 | 0.05 | 0.4% | 57 |
+| Chaco core (22.4° S, 60.0° W) | 2.68 | 7.87 | 0.34 | 10.5 | 4.1% | 78 |
+| Asunción | 2.72 | 8.61 | 0.32 | 1.2 | 2.1% | 35 |
+| Campo Grande | 2.78 | 6.54 | 0.43 | 9.3 | 7.2% | 158 |
+| Córdoba | 2.94 | 5.88 | 0.50 | 10.0 | 5.2% | 82 |
+| Alice Springs | 2.79 | 7.55 | 0.37 | 10.6 | 4.3% | 28 |
+
+- **The jet's vapour arrives.** Asunción's air holds 82% of Porto Velho's vapour, and the jet's air changes little on the way (advection adds nothing to Asunción's budget: its upwind cells hold 2.70–2.74).
+- **Its humidity goes to heat.** Saturation rises from 6.20 to 8.61 between Porto Velho and Asunción, because the air enters the overheated Chaco (section 13). Humidity falls from 0.53 to 0.32, and rain, which grows with the square of humidity, falls with it. Asunción's rain (0.035 a pass) is fed by recycling (0.015) and land evaporation (0.018), both small because its ground is dry.
+- **Little vapour converges at Asunción.** Its convergence is 1.2 × 10⁻⁶ (#24 found 8.7 × 10⁻⁶ on an earlier model). The model's convergence peaks around it instead: in the Chaco core to the north-west, at Campo Grande to the north-east and at Córdoba to the south-west (and over central Australia). Raining out all the vapour that converging air brings to Asunción would add only about 57 mm in January.
+- **Nothing in the air tells the Chaco from a desert heat low.** Asunción and Alice Springs carry the same vapour (2.72 and 2.79) at the same humidity and air temperature (30.0 and 30.4 °C before the dry-ground term). On Earth, Asunción's January air holds about twice the vapour of Alice Springs'. In July, Riyadh (2.31), the Thar at Jacobabad (2.45) and Delhi (2.48) are alike too. Only the sinking-air factor (0 at Asunción, 0.37 at Alice Springs) and the poleward jet separate them.
+- **Most of the deficit is outside the summer.** The model gives Asunción 32–39 mm a month from November to February, 16 and 11 mm in March and April, and 2–7 mm from May to October; on Earth it rains all year. A summer convergence term cannot reach the dry season or the winter wind error (section 13).
+
+**Variants tried** (level 7). All rain out `K × (mass − 1) × vapour` on land only, × (1 − sinking air)², × (1 − 0.55 × parched ground):
+
+| Variant | Köppen group / exact | Rain factor (bias) | B land share | Asunción (mm) |
+| :--- | ---: | ---: | ---: | ---: |
+| Model 18 | 78% / 46% | x1.71 (x1.05) | 27 | 193 |
+| K = 1 | 77% / 44% | x1.73 (x1.22) | 23 | 296 |
+| K = 2 | 76% / 40% | x1.78 (x1.34) | 20 | 399 |
+| K = 1, warm air only (15–25 °C), not over cold coasts | 77% / 44% | x1.70 (x1.10) | 24 | 270 |
+| K = 1.5, as above, humid inflow only (0.30–0.50) | 77% / 44% | x1.71 (x1.11) | 25 | 243 |
+| K = 3, as above, poleward jet only (0.2–0.45) | 78% / 44% | x1.72 (x1.08) | 26 | 296 |
+| K = 3, as above with the jet, inland air only (maritime share 0.2–0.4) | 78% / 45% | x1.70 (x1.06) | 26 | 272 |
+| A second full pass, with soil water, dryness and temperatures from the first | 76% / 46% | x1.75 (x1.01) | 29 | 135 |
+
+- **Every convergence variant loses exact classes at level 7** and shrinks the dry (B) land share further from Earth's 30%.
+- **At the jet's exit it does what it should** (warm-air variant, January): the Chaco core 78 → 177 mm, Campo Grande 158 → 221, Córdoba 82 → 127, Asunción only 35 → 62.
+- **Better** (warm-air variant, annual): Alice Springs 94 → 202 mm (real 280), Delhi 122 → 200 (800), Chongqing 66 → 147 (1,100), Córdoba 585 → 722 (800), Kisangani 943 → 1,236 (1,700), Mumbai 1,349 → 1,731 (2,200).
+- **Worse:** Luanda 1,846 → 2,706 mm (real 400), Brisbane 2,262 → 3,054 (1,100), Mogadishu 2,013 → 2,577 (430), Karachi 700 → 822 (200), Niamey 551 → 661 (550), Riyadh 97 → 122 (100). Kabul, Yaoundé and Atlanta lose their exact class.
+- **Without the warmth and cold-coast gates,** air that slows at coasts and over rough ground "converges" too, without rising deep: Lima 565 → 1,488 mm (real 10), Phoenix 442 → 921 (200).
+- **At 8/8** (model 18: 76% / 40%, x1.74, B 25, Asunción 304 mm): the warm-air variant scores 77% / 41% but rain bias x1.06 → x1.13, B 21, and Córdoba 909 → 1,723 mm (real 800); the jet-and-inland variant gives 76% / 40%, x1.72, B 24, and Asunción only 324 mm.
+- **The second full pass** makes Asunción drier, not wetter, and doubles the climate step (22 → 44 s at level 7). The Chaco's dryness is the full solve's own balance, not left over from the rough pass.
+
+**Conclusion.** In a single-layer solve, the Chaco low and a desert heat low have the same vapour, temperature and convergence, so rain from convergence cannot be added to one without the other. What keeps the Chaco dry is low humidity along the whole jet as it enters the hot interior, dry soil all year, and the southerly winter wind, not the deleted convergence. #24's two-layer option (a moist boundary layer under the free air, with deep convection only where the boundary layer's moist static energy beats the free air's) is the way to tell them apart. Within the current solve, the next lever is the winter northerly flow (section 13).
