@@ -1,6 +1,6 @@
 # Status: what is implemented and what is not
 
-Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.md`). Last updated after 0.4.0 (climate model 17 on `master-3sczxa`).
+Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.md`). Last updated after 0.4.0 (climate model 18 on `master-3sczxa`).
 
 ## Roadmap milestones
 
@@ -43,7 +43,7 @@ Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.
 
 ## Known limitations
 
-- **Climate** is plausible, not exact. On NOAA ETOPO terrain: January off by 3.1 °C and July by 3.1 °C on average, annual rain by a typical factor of 1.7. Delhi, the Chaco and the Horn of Africa are wrong (winds are turned along ranges but do not converge, so there are no real low-level jets; the Chaco core gets about a sixth of its rain), Central Asia gets about two thirds of its rain, tropical highlands such as Mexico City are too wet, Arabian summers too cool; New York and Tashkent winters too cold, Seoul and Kazakh winters too mild, southern summer coasts such as Melbourne too warm.
+- **Climate** is plausible, not exact. On NOAA ETOPO terrain: January off by 3.1 °C and July by 3.1 °C on average, annual rain by a typical factor of 1.7. Delhi, the Chaco and the Horn of Africa are wrong (winds are turned along ranges but do not converge, so there are no real low-level jets; the Chaco core gets about a sixth of its rain), Central Asia gets about two thirds of its rain, tropical highlands such as Mexico City are too wet, Arabian summers too cool; most humid subtropical places still come out with dry winters (Wuhan, Sydney, Brisbane, Dallas); New York and Tashkent winters too cold, Seoul and Kazakh winters too mild, southern summer coasts such as Melbourne too warm.
 - **Plates** move randomly unless pinned with arrows, so some seeds have few collision ranges.
 - **Grid level 7** gives fertile provinces only a few cells; use level 8 (default) or 9 for province maps.
 - **Export** takes about 28 s and ~800 MB peak at 8192 × 4096 with the province clean-up; a handful of island provinces stay in several pieces (cut by a channel in the heightmap).

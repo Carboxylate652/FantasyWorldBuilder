@@ -1538,7 +1538,15 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     let div = (-conv[i] / 3.0e-6).clamp(0.0, 1.0) * (1.0 - (poleward / 0.15).clamp(0.0, 1.0).max(monsoon_w)) * smoothstep(0.0, 0.4, 1.0 - cold_coast);
                     let sub_wind = (0.80 - 3.2 * poleward).clamp(0.0, 1.0) * (1.0 - monsoon_w.max(moist_conv));
                     let sub_env = (1.15 * gauss(a_zonal, belts.hadley, 10.5)).min(1.0);
-                    let subside = 0.94 * sub_env * sub_wind;
+                    // In winter, fronts break through the poleward side of the
+                    // sinking-air belt (the belt follows the rain band far into
+                    // the winter hemisphere, the storm track reaches toward it),
+                    // except over high ground, whose cold winter air builds its
+                    // own high (dry-winter plateaus).
+                    let hemi = if lat >= cz { 1.0 } else { -1.0 };
+                    let winter_h = (-hemi * cz / 8.0).clamp(0.0, 1.0);
+                    let fronts = WINTER_FRONT_BREAK * winter_h * smoothstep(belts.hadley - 8.0, belts.hadley + 2.0, a_zonal) * (1.0 - smoothstep(600.0, 1600.0, h_c[i]));
+                    let subside = 0.94 * sub_env * sub_wind * (1.0 - fronts);
                     let subside = (subside + DIVERGE_SINK * div * (1.0 - subside)).min(0.95);
                     lm *= 1.0 - subside;
                     lm *= 1.0 + 1.2 * gauss(a_zonal, belts.hadley, 12.0) * (poleward / 0.25).clamp(0.0, 1.0);
@@ -1949,6 +1957,9 @@ const UPWELL_GAIN: f64 = 3.0;
 const FAR_CAP: f64 = 0.6;
 /// Share of full subsidence that strong low-level divergence brings.
 const DIVERGE_SINK: f64 = 0.65;
+/// Share of the winter sinking air on the poleward side of the subtropical
+/// belt that fronts break through (low ground only).
+const WINTER_FRONT_BREAK: f64 = 0.7;
 const UPWELL_MAX: f64 = 1.5;
 const UPWELL_KM: f64 = 500.0;
 /// Share of sea within ~OCEAN_WIDE_KM below which a coast has no upwelling, and above which it has it in full.

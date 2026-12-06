@@ -821,8 +821,10 @@ fn transport_economy_and_eras() {
         assert_eq!(s["junction"].as_bool().unwrap(), n > 1);
         assert_eq!(rail[&s["province"].as_u64().unwrap()], if n > 1 { 3 } else { 2 });
     }
-    // Steering: in 1948 the largest nation leaps ahead, gets a windfall, and
-    // builds a highway, a railway and an airport to an interior province.
+    // Steering: in 1948 the largest nation leaps ahead (200 years, or past the
+    // air age if it lags further behind: in a world whose institutions stall,
+    // it can still be near 1450), gets a windfall, and builds a highway, a
+    // railway and an airport to an interior province.
     let big = alive.iter().max_by_key(|n| n["population"].as_u64().unwrap()).unwrap();
     let (nid, cap) = (big["id"].as_u64().unwrap(), big["capital"].as_u64().unwrap());
     let mine: Vec<u64> = owner.iter().filter(|(_, &o)| o == nid).map(|(&p, _)| p).collect();
@@ -832,7 +834,7 @@ fn transport_economy_and_eras() {
     let to = *far.last().or(mine.iter().find(|&&p| p != cap)).expect("a second province");
     let d = |action: &str, args: serde_json::Value| Directive { stage: "nations".into(), at: 1948, month: 0, action: action.into(), args, note: String::new(), by: "user".into() };
     w.edits.overrides.directives = vec![
-        d("tech", serde_json::json!({ "nation": nid, "years": 200 })),
+        d("tech", serde_json::json!({ "nation": nid, "years": 200.0 + (np.air_year as f64 - big["tech"].as_f64().unwrap()).max(0.0) })),
         d("subsidy", serde_json::json!({ "nation": nid, "years": 5 })),
         d("build_road", serde_json::json!({ "nation": nid, "from": cap, "to": to, "quality": 3 })),
         d("railway", serde_json::json!({ "nation": nid, "from": to, "to": cap })),
@@ -970,8 +972,12 @@ fn cities_rise_and_fall() {
     let applied = m["directives"].as_array().unwrap();
     assert_eq!(applied.iter().map(|a| a["applied"] == true).collect::<Vec<_>>(), vec![true, true, true, false], "{applied:?}");
     let before = |id: u64| t["provinces"].as_array().unwrap().iter().find(|q| q["id"] == id).unwrap()["population"].as_f64().unwrap();
-    // (A margin, not an exact figure: the pins also change the history around them.)
-    assert!(pop_of(&w, boom) > 1.2 * before(boom), "boom town grew: {} vs {}", pop_of(&w, boom), before(boom));
+    // (A margin, not an exact figure: the pins also change the history around
+    // them. A boom town can be fought over and lose people late, so the margin
+    // is on its peak; it still ends larger than without the pin.)
+    let peak_of = |t: &serde_json::Value, id: u64| t["cities"].as_array().unwrap().iter().find(|c| c["province"] == id).map_or(0.0, |c| c["peak"].as_f64().unwrap());
+    assert!(peak_of(&m["table"], boom) > 1.2 * peak_of(&t, boom), "boom town peaked higher: {} vs {}", peak_of(&m["table"], boom), peak_of(&t, boom));
+    assert!(pop_of(&w, boom) > before(boom), "boom town grew: {} vs {}", pop_of(&w, boom), before(boom));
     assert!(pop_of(&w, bust) < 0.2 * before(bust), "abandoned city emptied: {} vs {}", pop_of(&w, bust), before(bust));
     let pins = m["table"]["pins"].as_array().unwrap();
     assert_eq!(pins.len(), 2, "the 100-year pin expired: {pins:?}");

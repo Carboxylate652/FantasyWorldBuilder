@@ -627,3 +627,65 @@ The test `culture_editor_and_locks` split culture A with a line through the midp
 - **Wetter lee and interior places:** Kyiv 602 → 937 mm (real 619), Salt Lake City 838 → 1183 (410), Harbin 858 → 1079 (528).
 - **Drier places:** Jakarta 621 → 518 (1763), Windhoek 285 → 200 (355).
 - **Still too dry:** Irkutsk (135 mm against 407) and Chongqing, with their own wind and monsoon-trough deficits.
+
+## 12. Winter Rain on Humid Subtropical Coasts (`master-3sczxa`, climate model 18)
+
+**Diagnosis** (the first item of #24's follow-up). The belt of sinking subtropical air follows the rain band, so in winter it reaches far into the winter hemisphere. Where the winter wind blows toward the equator, as it does on east coasts, the belt's full strength applies. Probed monthly at level 7:
+- Asunción, May–August: sinking-air factor 0.88–0.94.
+- São Paulo and Brisbane in their winter: 0.8–0.94.
+- Wuhan, October–November: 0.93.
+- Houston in winter: 0.6–0.8.
+
+On Earth, winter fronts from the storm track break through this flank, so these coasts stay humid subtropical (Cfa). In the model, most came out with dry winters (Cwa) instead: of 13 Cfa places on land, only Tokyo and St Louis were right. #24 suggested keying the belt to the ocean-basin position. Neither of the two fields that could do that separates east from west sides: the current anomaly and the smoothed temperature gradient both overlap.
+
+**Change (`core/src/stages/climate.rs`).** In the winter hemisphere, the sinking air on the belt's poleward flank is cut by up to 70% (`WINTER_FRONT_BREAK`).
+- The cut ramps in across 8° equatorward of the belt to 2° poleward of it (22°–32° on Earth).
+- It scales with the season, using the same winter weight as the belt winds.
+- It fades out over high ground from 600 to 1,600 m, because cold plateau air builds its own winter high (dry winters on the Mexican and Tibetan plateaus, Kabul, the Highveld).
+
+Variants tried and not kept:
+- **Without the height gate:** Kabul, Lhasa and Antananarivo get worse.
+- **Gated by parched ground as well:** no gain.
+- **A 0.85 cut:** no gain over 0.7.
+
+**Results** (133 stations; the clean build reproduces the tuned run exactly at all four levels):
+
+| World / climate level | Model 17: Jan / Jul MAE, rain factor (bias), zonal rain, Köppen | Model 18 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 3.05 / 3.09 °C, x1.72 (x1.05), x1.41, 78% / 44% | 3.05 / 3.06 °C, x1.71 (x1.05), x1.41, 78% / **46%** |
+| 7 / 6 | 3.05 / 3.06 °C, x1.72 (x1.05), x1.41, 74% / 38% | 3.05 / 3.04 °C, x1.71 (x1.06), x1.40, **75% / 40%** |
+| 8 / 7 | 2.98 / 3.07 °C, x1.74 (x1.03), x1.40, 76% / 40% | 2.98 / 3.04 °C, x1.73 (x1.04), x1.40, **77% / 41%** |
+| 8 / 8 | 3.01 / 3.13 °C, x1.75 (x1.05), x1.42, 76% / 39% | 3.02 / 3.10 °C, x1.74 (x1.06), x1.42, 76% / **40%** |
+
+| Station (annual rain, mm, level 7) | Real | Model 17 | Model 18 |
+| :--- | ---: | ---: | ---: |
+| Houston | 1252 | 1385 (Cwa) | 1408 (**Cfa**) |
+| Atlanta | 1275 | 1724 (Cwa) | 1759 (**Cfa**) |
+| São Paulo | 1454 | 1789 (Cwa) | 1954 (**Cfa**) |
+| Asunción | 1278 | 180 (BWh) | 193 (BWh) |
+| Brisbane | 1110 | 2198 (Cwa) | 2262 (Cwa) |
+| Wuhan | 1292 | 922 (Cwa) | 933 (Cwa) |
+| Cairo | 41 | 198 (BWh) | 234 (BSh) |
+| Karachi | 213 | 620 (BSh) | 700 (BSh) |
+
+- **Cfa places right at level 7:** 2 → 5 of 13 (Houston, Atlanta and São Paulo join Tokyo and St Louis).
+- **Other changes by level:**
+  - Havana becomes Aw (right) at 7/6, 8/7 and 8/8.
+  - Mexico City turns Cwb → Cfb at 7/6 and 8/7, as it already was at 7/7 and 8/8.
+  - Cairo turns BWh → BSh at 7/7, 8/7 and 8/8 (it was already far too wet; at 7/6 it was BSh before).
+  - At 8/8, Karachi turns BSh → Aw (real BWh) and Chennai Aw → Am.
+- **Land shares** at level 7 are unchanged (14/27/20/24/15).
+- **Generated worlds** (seeds 1–3) move by at most 1 point in a land share.
+- **The gain is modest:** one or two more exact classes per level, and rain overall about 1% higher.
+
+Two history tests depended on details of the old seeds' histories, and their own steering or pins still work:
+- **`transport_economy_and_eras`:** on seed 23 no gunpowder-era nation now holds a good harbour, so navigation is never born and the world stays before 1500. The largest nation's `+200 years` then no longer reaches the air age. The test now leaps 200 years, or past the air age if the nation lags further behind; the `tech` directive bears any unborn institutions in its capital.
+- **`cities_rise_and_fall`:** on seed 29 the boom town peaks at 2.6 million with its pin (1.6 million without), but it is fought over around 1908 and devastated at the end. The 1.2× margin is now on its peak, and it must still end larger than without the pin.
+
+Both tests pass with the model 17 and model 18 climates.
+
+**Still wrong.**
+- **Asunción** barely changes (180 → 193 mm). Its ground is parched (dryness 0.97), its air carries little moisture, and its winter wind comes from the south. Its summer gives only about 34 mm a month (real about 150) because it is overheated (34 °C).
+- **Wuhan's January** is dry from the winter-monsoon divergence, not the subtropical belt (sinking air 0.17, 1 mm).
+- **Sydney, Brisbane and Dallas** stay Cwa, Buenos Aires Csa, and Chongqing BWh.
+- **East-coast places that were already too wet** get a little wetter: São Paulo, Brisbane, Atlanta.
