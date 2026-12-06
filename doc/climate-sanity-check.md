@@ -689,3 +689,56 @@ Both tests pass with the model 17 and model 18 climates.
 - **Wuhan's January** is dry from the winter-monsoon divergence, not the subtropical belt (sinking air 0.17, 1 mm).
 - **Sydney, Brisbane and Dallas** stay Cwa, Buenos Aires Csa, and Chongqing BWh.
 - **East-coast places that were already too wet** get a little wetter: São Paulo, Brisbane, Atlanta.
+
+## 13. Overheated Chaco Summer: Diagnosis, Nothing Kept (`master-3sczxa`, climate model 18)
+
+**Question** (the second item of #24's follow-up). Asunción's January is 6.4 °C too hot and its July 7.0 °C too cold. #24 named two drivers:
+- the rough pass's dryness heats `t1`, which lowers the humidity the moisture solve sees;
+- the southern subtropics swing too far with the seasons.
+
+**Breakdown at Asunción** (level 7, sea-level °C, from a debug build that prints each term):
+
+| | Real | Without the dry-ground term | Model (dryness 0.98–1.0) |
+| :--- | ---: | ---: | ---: |
+| January | ≈28 | 30.0 | 34.8 (dry ground +7.1) |
+| July | ≈18 | 13.0 | 11.4 (dry ground −3.3) |
+
+- **The summer heat is almost all the dry-ground term.** The model gives Asunción 193 mm a year instead of about 1,280, so its ground is parched. With its real rain it would get the wet-ground −1.2 °C instead: about 28.8 °C at sea level, 28.3 °C at the station (real 28.0).
+- **Chongqing shows the same.** Without the term its July is 28.8 °C (real 28.5). The term adds 7.1 °C because the model gives it 66 mm instead of 843.
+- **So the overheated summer is a symptom of the missing rain** (#24's third item), not a fault of the temperature model.
+
+**#24's first driver does not hold.** The moisture solve's saturation uses `0.25 × t_sl + 0.75 × t_air`, and `t_air` has no dry-ground term. The rough pass's +4.2 °C at Asunción therefore raises the saturation temperature by about 1 °C, about 7% more vapour, not 2.5× less humidity. Two runs confirm it:
+- **Moisture solve without the rough-pass heat:** Asunción 193 → 215 mm, January error +6.4 → +6.2 °C.
+- **No rough-pass heat at all** (`t1` as if all ground were wet): Asunción falls to 72 mm and +8.2 °C. Its heat low helps draw in the rain it has.
+
+**#24's second driver is real, but most of it is beyond a zonal temperature profile.** At 20–40°, against all 133 places:
+
+| Summer error | Wet in the model | Dry in the model |
+| :--- | ---: | ---: |
+| Northern places | −2.0 °C (19 places) | +0.6 °C (18) |
+| Southern places | +2.1 °C (6) | +5.2 °C (10) |
+
+- **The orbit:** the all-land seasonal profile swings 5.6–5.9 °C more in the south than in the north at 10–30° (at 25°: 15.6 against 10.0 °C). All of that comes from the January perihelion; with eccentricity 0 both hemispheres match. Kepler timing (faster motion near perihelion) moves single values of the profile by at most 0.3 °C and the swings by 0.1 °C.
+- **But the orbit is not the main cause of the station errors** (level 7):
+
+| Eccentricity | Southern 10–40° summer bias | Northern summer bias | January error | Köppen exact |
+| :--- | ---: | ---: | ---: | ---: |
+| as now | +3.1 °C | −1.5 °C | 3.05 °C | 61 |
+| half | +2.6 | −0.9 | 3.16 | 57 |
+| zero | +2.3 | 0.0 | 3.30 | 53 |
+
+  Northern winters lose warmth they need, and the south stays too warm. Most of the asymmetry is geography: narrow, wet southern continents, which a zonal profile cannot see.
+- **PR #22's summer damping, extended below 30°:** not tried. Its reasons (snowmelt, wet soil, cloud) do not apply to the model's dry Chaco, and it would cool Riyadh, Timbuktu and Khartoum, already 7–9 °C too cool in July.
+
+**Other variants, not kept.**
+- **The dry-ground term scaled by continentality** (×c, and ×c² for the numbers below):
+  - Dry coasts cool: Adelaide +6.0 → +2.3 °C, Los Angeles +5.1 → +3.1, Santiago +6.7 → +4.2. The summer error falls 2.81 → 2.58 °C.
+  - But exact Köppen classes fall 61 → 57 (58 with ×c). Atlanta and Yaoundé change through their rain, and Lisbon, already 1.2 °C too cool, turns Csb.
+  - This is a question about dry coasts, not the Chaco.
+- **The winter side of the dry-ground term:**
+  - Places where it cools by 2.5 °C or more average −3.0 °C in winter (Asunción −7.0, Johannesburg −6.2, Darwin −5.1, Kunming −5.1, Mumbai −4.7), against −0.2 to −0.4 °C elsewhere.
+  - But Wuhan, Guangzhou and Riyadh, with dry, cold winter-monsoon or desert air, need it. Not changed.
+
+**Asunción's winter is also a wind error.** From May to August its model wind comes from the south (+1.4 to +2.1 m/s northward), carrying Argentine air. The real prevailing wind there is north-easterly for most of the year. Even with its real rain, its July would still be 6–7 °C too cold.
+
+**Next.** The Chaco's summer heat should go once its rain is right (#24's third item: convergence into the Chaco low). Its winter needs the northerly flow to persist.
