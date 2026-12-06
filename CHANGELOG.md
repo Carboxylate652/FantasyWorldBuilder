@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Winds along high ranges:** in the tropics and subtropics, low-level wind no longer comes down from a high range upwind; it turns to run along the range toward lower pressure (the low-level jet east of the Andes) under *Mountain blocking*. The western Amazon foothills get about twice the rain they had (Porto Velho 1830 → 2264 mm, real 2200), and Santa Cruz in Bolivia 118 → 408 mm (real 1300).
+- **Layered rain and snow** start at 40% relative humidity and reach full rate at 90% (was 55–100%).
+- On Earth's terrain at the default levels: places in the right Köppen group 70% → 74%, exact class 37% → 41%. Still wrong: the Chaco core (Asunción about 90 mm, real 1400) and Central Asia (about half its real rain); tropical highlands such as Mexico City and the coast of Angola are too wet. See `doc/climate-sanity-check.md`, section 8.
+- Climate and everything after it change for the same seed.
+
 ## 0.4.0
 
 Hardening (from the audit pass merged with the climate refinements).

@@ -411,3 +411,28 @@ Applying the monthly strength with a monthly cap instead (no persistent part) wa
 
 **Conclusion.** Equatorial East Africa is dry on Earth because of the descending branch of the Walker circulation over the western Indian Ocean and the divergent Somali low-level jet. The diagnostic wind model has neither; a fix would have to add one of them as an explicit process rather than tune what exists.
 
+
+---
+
+## 8. Winds Along High Ranges (`master-3sczxa`, climate model 14)
+
+**Diagnosis.** Near the equator the thermal wind blows toward the summer heat lows over the Altiplano and the Chaco, so the low-level air of the western Amazon arrived from the Andes. In the moisture solve that air "came down" from 4 km and brought no vapour, which left a dry strip along the eastern foot of the range (western Amazon at `x0.21` of its real rain). On Earth the shallow moist layer cannot come over the Andes: it turns along them as the South American low-level jet. The Chaco core is held dry by more than the wind: it is parched in the rough pass, so the full solve starts it dry, and it lies under Hadley subsidence. Central Asia is short of rain for two other reasons: its winters are too warm south of about 52°N, and the air reaching it has lost its vapour on the way.
+
+**Change.**
+- **Barrier turn** (`wind.rs`). For each climate cell between 35°S and 35°N, a table of 16 directions gives how strongly a range in that direction blocks low-level air. Each entry is the highest rise along that direction within 2,500 km, on terrain smoothed to 250 km and measured against the higher of the cell's own and smoothed height, so a coast cell under a steep slope does not count its own slope. The rise counts from nothing at 800 m to full at 2,000 m and fades with distance (e-folding 3,000 km). A wind blowing away from the ranges (away from their weighted direction, not from the single highest one) is turned to run along them, toward lower pressure. Where the pressure along the range is flat, it follows the belt wind's north–south direction. The turn fades out between 25° and 35° latitude and scales with *Mountain blocking* (full at the default 0.7). Winds along a coast are not turned onshore: tried that way first, they turned Lima and Antofagasta wet. The table costs about 0.5 s at climate level 7.
+- **Layered rain** (`climate.rs`). Cold air (layered cloud, snow) starts raining at 40% relative humidity and rains at its full rate from 90% (was 55–100%).
+
+**Result** (Köppen group / exact, rain factor):
+
+| Run | 0.4.0 | Model 14 |
+| :--- | ---: | ---: |
+| World level 7, climate level 7 (default) | 70% / 37%, `x1.89` | 74% / 41%, `x1.90` |
+| World level 8, climate level 7 | 69% / 35%, `x1.86` | 70% / 36%, `x1.90` |
+| World level 7, climate level 6 | 69% / 34%, `x1.83` | 68% / 35%, `x1.86` |
+| World level 8, climate level 8 | 68% / 34%, `x1.89` | 68% / 31%, `x1.93` |
+
+At the default levels: rain bias `x1.01`, January / July MAE 4.3 / 3.2 °C, land shares unchanged at `15/32/21/19/13`. Region scores (geometric mean of model over real rain): western Amazon (7 places) `x0.21` → `x0.45` (Porto Velho 1830 → 2264 mm, real 2200), Chaco (15 places) `x0.17` → `x0.21` (Santa Cruz 118 → 408, real 1300), Central Asia (24 places) `x0.58` → `x0.57`.
+
+Places that improved: Jakarta 458 → 640 mm (real 1800), Kolkata 374 → 503 (1750), Mumbai 1253 → 1610 (2200), Darwin 1210 → 1493 (1700), Chennai 1707 → 1339 (1400), Mogadishu 2044 → 1745 (430), Berlin 416 → 466 (570, back to Cfb). Places that got worse: Mexico City 1852 → 2491 (820), Luanda 1358 → 2013 (400), Lima 616 → 847 (10; its cell lies at 1,370 m on the Andes slope), Tashkent 156 → 121 (440), Almaty 154 → 129 (650). With the climate solved at level 8, Yakutsk, Fairbanks and Edmonton become summer-dry (Ds): the lower layered-rain threshold adds winter snow. That is most of the exact-class drop at that level. Generated worlds (seeds 1–3, level 7) change by at most 2 points in any Köppen land share (seed 1: A 14 → 16, B 29 → 27).
+
+**Still wrong.** The Chaco core stays dry: Asunción 87 mm and Formosa 89 mm against 1,400. The turned wind brings moisture to Santa Cruz but not past the dry, sinking air over the Chaco. A turned wind cannot converge, so a real fix needs a mass-consistent wind solve (air flowing into the Chaco low and rising). Central Asia is unchanged; it needs colder winters south of 52°N (a continentality measure that reaches there; lowering the inversion's latitude gate over-cooled Moscow and Siberia) before more vapour can matter.

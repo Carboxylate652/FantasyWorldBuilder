@@ -166,7 +166,9 @@ pub struct ClimateParams {
     /// How far the tropical rain belt follows the summer heat of the continents
     /// (0 = the same latitude all round the planet, 1 = fully: monsoons).
     pub monsoon: f64,
-    /// Fraction of upslope wind turned along the contours of steep terrain.
+    /// Fraction of upslope wind turned along the contours of steep terrain. In the
+    /// tropics and subtropics it also turns low-level wind that would come down
+    /// from a high range to run along the range (full at 0.7 and above).
     pub mountain_blocking: f64,
     /// How strongly mountains hold back maritime air (1 = air coming down the
     /// lee side loses about half its maritime influence per 2 km of descent).

@@ -1236,9 +1236,10 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
     let h_smooth = smooth(coarse, &h_c);
     let h_oro: Vec<f64> = (0..nc).map(|i| 0.65 * h_c[i] + 0.35 * h_smooth[i]).collect();
     type WindSet = (Vec<Vec<f32>>, Vec<Vec<Vec3>>, Vec<Vec<Vec3>>, Vec<Vec<Vec3>>);
+    let barriers = super::wind::barriers(p, coarse, &h_c);
     let winds_for = |t_sl: &[Vec<f32>], t_itcz: &[Vec<f32>]| -> WindSet {
         let line = local_itcz(p, coarse, t_itcz, &h_c, &water_frac, cp.monsoon);
-        let (ms, syn) = super::wind::dynamic_winds(p, coarse, &grad, &belt_winds(Some(&line)), t_sl, &h_c, &water_frac);
+        let (ms, syn) = super::wind::dynamic_winds(p, coarse, &grad, &belt_winds(Some(&line)), t_sl, &h_c, &water_frac, &barriers);
         let unit = ms.iter().map(|w| w.iter().map(|v| *v * (1.0 / super::wind::W_REF)).collect()).collect();
         (line, ms, syn, unit)
     };
@@ -1534,7 +1535,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         // Rain grows steeply with relative humidity: hot,
                         // dry air keeps what little vapour it has.
                         let humid = (v / sat[i]).min(1.2);
-                        let ready = showery[i] * humid * humid + (1.0 - showery[i]) * smoothstep(0.55, 1.0, humid);
+                        let ready = showery[i] * humid * humid + (1.0 - showery[i]) * smoothstep(LAYERED_RAIN_RH.0, LAYERED_RAIN_RH.1, humid);
                         let r = (v * rain_rate[i] * ready).min(0.6 * v);
                         v -= r;
                         // Air that cools (climbing, or moving over colder
@@ -1877,6 +1878,9 @@ const CLOUD_DRY_M: f64 = 1000.0;
 /// Share of cloud water that rains out per transport pass; the rest drifts on
 /// with the wind, so rain from cooling air spreads downwind.
 const CLOUD_FALLOUT: f64 = 0.5;
+/// Relative humidity over which cold air (layered cloud, snow) goes from not
+/// raining at all to raining at its full rate.
+const LAYERED_RAIN_RH: (f64, f64) = (0.40, 0.90);
 
 /// Monthly precipitation approaches this (mm) at the very wettest places.
 const RAIN_MONTH_MAX_MM: f32 = 2500.0;
