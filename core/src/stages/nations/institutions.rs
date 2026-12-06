@@ -10,6 +10,15 @@
 //!   preference that fits the idea (a good harbour for navigation, coal and
 //!   iron for industrialisation, farmland for fertilizer, oil for motors,
 //!   big cities for aviation).
+//! - **Stalls:** an institution whose time has come finds no birthplace when
+//!   the idea before it never left an isolated corner of the world (no
+//!   nation of the previous era, or none with a good harbour for
+//!   navigation). After `STALL_YEARS` of waiting, the previous idea is taken
+//!   up afresh in a nation that lacks it and has a province where the
+//!   waiting one could be born (drawn among its best candidates there), and
+//!   again every `STALL_YEARS` while the wait lasts; once no such nation
+//!   lacks it, the birthplace requirements are relaxed instead (navigation:
+//!   no harbour needed).
 //! - **Spread:** each province holds a presence (0–1) of each born
 //!   institution. It grows from the strongest contact: neighbouring provinces
 //!   (faster along better roads), nearby shores of other landmasses (coastal
@@ -41,6 +50,10 @@ const SPEED: [f64; 6] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 const ABSORB_YEARS: f64 = 60.0;
 /// Years a reform lasts.
 const REFORM_YEARS: f64 = 40.0;
+/// Years an institution whose time has come waits for a birthplace before the
+/// idea before it is taken up afresh elsewhere (worlds that work wait at most
+/// about a dozen years).
+const STALL_YEARS: i32 = 30;
 
 impl NationSim {
     /// Era year of era e (1–6); the earliest birth year of institution e − 1.
@@ -64,6 +77,18 @@ impl NationSim {
 
     /// Candidate birthplaces of institution i, best first, with their scores.
     pub(super) fn inst_candidates(&self, i: usize) -> Vec<(usize, f64)> {
+        self.candidates_where(i, self.relaxed[i], |_| true)
+    }
+
+    /// Whether a ruled, settled province p suits institution i, whatever its
+    /// owner's era: navigation needs a port or a harbour near the port
+    /// threshold, unless `relax`.
+    fn suits(&self, i: usize, p: usize, relax: bool) -> bool {
+        self.owner[p] != 0 && self.provs[p].land && self.pop[p] >= 1.0 && (i != 1 || relax || self.ports.contains_key(&p) || self.harbour[p] >= 0.8 * self.np.port_quality)
+    }
+
+    /// Candidates of institution i among the provinces `ok` accepts.
+    fn candidates_where(&self, i: usize, relax: bool, ok: impl Fn(usize) -> bool) -> Vec<(usize, f64)> {
         let living: Vec<u32> = (1..=self.nations.len() as u32).filter(|&m| self.alive(m)).collect();
         let mut order = living.clone();
         order.sort_by(|&a, &b| self.nation(a).tech.total_cmp(&self.nation(b).tech).then(a.cmp(&b)));
@@ -72,17 +97,12 @@ impl NationSim {
         let mut all: Vec<(usize, f64)> = Vec::new();
         for p in 0..self.provs.len() {
             let o = self.owner[p];
-            if o == 0 || !self.provs[p].land || self.pop[p] < 1.0 || (self.nation(o).era as usize) < i {
+            if !self.suits(i, p, relax) || (self.nation(o).era as usize) < i || !ok(p) {
                 continue;
             }
             let pr = &self.provs[p];
             let fit = match i {
-                1 => {
-                    if !self.ports.contains_key(&p) && self.harbour[p] < 0.8 * self.np.port_quality {
-                        continue;
-                    }
-                    0.5 + self.harbour[p]
-                }
+                1 => 0.5 + self.harbour[p],
                 2 => 1.0 + if pr.coal { 0.6 } else { 0.0 } + if pr.iron { 0.4 } else { 0.0 },
                 3 => 0.5 + pr.fertile,
                 4 => 1.0 + if pr.oil { 0.6 } else { 0.0 },
@@ -149,30 +169,75 @@ impl NationSim {
                      "chosen": self.birth_choice[i].map(|c| c.map(|p| self.provs[p].id)), "candidates": if ready { self.candidate_rows(i) } else { vec![] } }))
     }
 
-    /// Birth of the next due institution (at most one per step).
+    /// Birth of the next due institution (at most one per step): where it was
+    /// chosen, else by chance among the candidates; with none, it waits.
     pub(super) fn births(&mut self) {
         let Some(i) = (0..INSTITUTIONS.len()).find(|&i| self.inst_due(i)) else { return };
-        let cands = self.inst_candidates(i);
-        if cands.is_empty() {
-            return;
-        }
         let chosen = match self.birth_choice[i] {
             Some(Some(p)) if self.provs[p].land => p,
             _ => {
-                let total: f64 = cands.iter().map(|c| c.1.max(1e-9)).sum();
-                let mut r = self.rng.f64() * total;
-                let mut pick = cands[0].0;
-                for &(p, s) in &cands {
-                    r -= s.max(1e-9);
-                    if r <= 0.0 {
-                        pick = p;
-                        break;
-                    }
+                let cands = self.inst_candidates(i);
+                if cands.is_empty() {
+                    self.stalled(i);
+                    return;
                 }
-                pick
+                self.draw(&cands)
             }
         };
         self.bear(i, chosen);
+    }
+
+    /// A province drawn among candidates with chance in proportion to their scores.
+    fn draw(&mut self, cands: &[(usize, f64)]) -> usize {
+        let total: f64 = cands.iter().map(|c| c.1.max(1e-9)).sum();
+        let mut r = self.rng.f64() * total;
+        for &(p, s) in cands {
+            r -= s.max(1e-9);
+            if r <= 0.0 {
+                return p;
+            }
+        }
+        cands[0].0
+    }
+
+    /// Institution i is due but has no birthplace. Every `STALL_YEARS` of
+    /// waiting, the latest earlier idea missing from a nation that has a
+    /// province suited to i is taken up afresh there (where the idea isn't
+    /// yet); if no such nation lacks one, i's birthplace requirements are
+    /// relaxed.
+    fn stalled(&mut self, i: usize) {
+        if i == 0 {
+            return;
+        }
+        let waiting_since = self.era_year(i as u8 + 1).max(self.born[i - 1].map_or(i32::MIN, |b| b.0)).max(self.stall_relief[i]);
+        if self.year - waiting_since < STALL_YEARS {
+            return;
+        }
+        self.stall_relief[i] = self.year;
+        let hosts: BTreeSet<u32> = (0..self.provs.len()).filter(|&p| self.suits(i, p, false)).map(|p| self.owner[p]).collect();
+        for j in (0..i).rev() {
+            let cands = self.candidates_where(j, true, |p| {
+                let o = self.owner[p];
+                self.nation(o).era as usize == j && hosts.contains(&o) && self.presence[p][j] < EMBRACED
+            });
+            if cands.is_empty() {
+                continue;
+            }
+            let p = self.draw(&cands);
+            self.presence[p][j] = 1.0;
+            let o = self.owner[p];
+            let mut t = INSTITUTIONS[j].to_string();
+            t[..1].make_ascii_uppercase();
+            let text = format!(
+                "{t} is taken up afresh in {} ({}), while {} waits for a birthplace",
+                self.provs[p].name,
+                self.nation(o).name,
+                INSTITUTIONS[i]
+            );
+            self.event("institution", o, 0, Some(p), text);
+            return;
+        }
+        self.relaxed[i] = true;
     }
 
     pub(super) fn bear(&mut self, i: usize, p: usize) {

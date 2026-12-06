@@ -821,10 +821,8 @@ fn transport_economy_and_eras() {
         assert_eq!(s["junction"].as_bool().unwrap(), n > 1);
         assert_eq!(rail[&s["province"].as_u64().unwrap()], if n > 1 { 3 } else { 2 });
     }
-    // Steering: in 1948 the largest nation leaps ahead (200 years, or past the
-    // air age if it lags further behind: in a world whose institutions stall,
-    // it can still be near 1450), gets a windfall, and builds a highway, a
-    // railway and an airport to an interior province.
+    // Steering: in 1948 the largest nation leaps ahead, gets a windfall, and
+    // builds a highway, a railway and an airport to an interior province.
     let big = alive.iter().max_by_key(|n| n["population"].as_u64().unwrap()).unwrap();
     let (nid, cap) = (big["id"].as_u64().unwrap(), big["capital"].as_u64().unwrap());
     let mine: Vec<u64> = owner.iter().filter(|(_, &o)| o == nid).map(|(&p, _)| p).collect();
@@ -834,7 +832,7 @@ fn transport_economy_and_eras() {
     let to = *far.last().or(mine.iter().find(|&&p| p != cap)).expect("a second province");
     let d = |action: &str, args: serde_json::Value| Directive { stage: "nations".into(), at: 1948, month: 0, action: action.into(), args, note: String::new(), by: "user".into() };
     w.edits.overrides.directives = vec![
-        d("tech", serde_json::json!({ "nation": nid, "years": 200.0 + (np.air_year as f64 - big["tech"].as_f64().unwrap()).max(0.0) })),
+        d("tech", serde_json::json!({ "nation": nid, "years": 200 })),
         d("subsidy", serde_json::json!({ "nation": nid, "years": 5 })),
         d("build_road", serde_json::json!({ "nation": nid, "from": cap, "to": to, "quality": 3 })),
         d("railway", serde_json::json!({ "nation": nid, "from": to, "to": cap })),
@@ -938,6 +936,35 @@ fn institutions_ports_and_step_schedule() {
         assert_eq!(n as u64, i["embraced_provinces"].as_u64().unwrap(), "institution {k}");
     }
     assert!(worldcore::validate::validate(&mut s.world).ok);
+}
+
+#[test]
+fn stalled_institutions_move_on() {
+    let np = worldcore::params::NationParams::default();
+    let run = |seed: u64, port_quality: f64| {
+        let mut p = small_params(seed);
+        p.cultures.ticks = 60;
+        p.nations.port_quality = port_quality;
+        let mut w = World::new(p);
+        w.run_to(Step::Nations, &|_, _, _| {});
+        w.meta(Step::Nations).unwrap().clone()
+    };
+    let born = |m: &serde_json::Value, k: usize| m["institutions"][k]["born"].as_i64();
+    // Seed 23: gunpowder is born on an island with no foreign neighbour and no
+    // other shore in reach, and never leaves it, so navigation found no
+    // birthplace and the world stayed before 1500. The idea is taken up afresh
+    // elsewhere, and the world reaches the industrial era by 1949.
+    let m = run(23, np.port_quality);
+    assert!((0..3).all(|k| born(&m, k).is_some()), "{}", m["institutions"]);
+    let alive: Vec<&serde_json::Value> = m["table"]["nations"].as_array().unwrap().iter().filter(|n| n["ended"].is_null()).collect();
+    let big = alive.iter().max_by_key(|n| n["population"].as_u64().unwrap()).unwrap();
+    assert!(big["era_index"].as_u64().unwrap() >= 3, "largest nation: {big}");
+    // No harbour anywhere is good enough for navigation: after 30 years of
+    // waiting, its birthplace needs none.
+    let m = run(29, 2.0);
+    let nav = born(&m, 1).expect("navigation is born");
+    assert!(nav <= np.shipping_year as i64 + 31, "navigation born in {nav}");
+    assert!((2..6).all(|k| born(&m, k).is_some()), "{}", m["institutions"]);
 }
 
 #[test]

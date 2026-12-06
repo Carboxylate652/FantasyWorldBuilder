@@ -291,6 +291,10 @@ pub struct NationSim {
     birth_choice: [Option<Option<usize>>; N_INST],
     /// Institutions every settled province has embraced (no more spreading to do).
     saturated: [bool; N_INST],
+    /// Year a due institution's wait for a birthplace was last relieved, and
+    /// whether its birthplace requirements are relaxed (see `institutions.rs`).
+    stall_relief: [i32; N_INST],
+    relaxed: [bool; N_INST],
     /// Tags: (scope, id, tag); see `feudal::scope`.
     tags: BTreeSet<(u8, u32, String)>,
     empires: Vec<Empire>,
@@ -509,6 +513,8 @@ impl NationSim {
             born: [None; N_INST],
             birth_choice: [None; N_INST],
             saturated: [false; N_INST],
+            stall_relief: [i32::MIN; N_INST],
+            relaxed: [false; N_INST],
             tags: BTreeSet::new(),
             empires: Vec::new(),
             access: vec![HashMap::new()],
