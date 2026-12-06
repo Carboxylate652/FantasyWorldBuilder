@@ -40,6 +40,8 @@ const RHO_AIR: f64 = 1.2;
 const MAX_THERMAL_MS: f64 = 13.0;
 /// Pressure effect of a cold anomaly relative to a warm one.
 const COLD_HIGH: f64 = 0.5;
+/// Spacing (km) of the grid the thermal pressure is smoothed on.
+const SYNOPTIC_KM: f64 = 480.0;
 
 /// Least-squares gradients in each cell's local east/north frame.
 pub struct Gradient {
@@ -138,8 +140,11 @@ pub fn dynamic_winds(
     let omega = std::f64::consts::TAU / (p.planet.day_length_h.max(0.5) * 3600.0);
     let belts = super::climate::wind_belts(p);
 
-    // Synoptic smoothing on a coarse sub-grid of the same hierarchy (~450 km cells on Earth).
-    let smooth_level = g.level.saturating_sub(3).clamp(2, 4);
+    // Synoptic smoothing on a coarse sub-grid of the same hierarchy, about
+    // SYNOPTIC_KM between cells whatever the climate level.
+    let spacing_km = g.spacing * p.planet.radius_km;
+    let down = (SYNOPTIC_KM / spacing_km).log2().round().max(0.0) as u32;
+    let smooth_level = g.level.saturating_sub(down).clamp(2.min(g.level), g.level);
     let sg = Grid::new(smooth_level);
     let xfer = GridTransfer::new(g, &sg);
     let sgrad = Gradient::new(&sg, p.planet.radius_km * 1000.0);

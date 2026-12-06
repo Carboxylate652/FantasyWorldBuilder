@@ -352,3 +352,40 @@ Rain improved by more than `x1.5` at 9 stations and got worse at 9 (level 8: 12 
 
 - The 8-bit `earth16.png` turns land below ~20 m into sea: the Nile delta (so "Cairo" is on the coast), the Ganges delta (Kolkata, Dhaka), the Red River delta (Hanoi), Shanghai, the Netherlands. These stations partly measure the data, not the model. A 16-bit file avoids this (`doc/development.md`, *Tuning the climate*).
 - At level 6 the climate grid is too coarse to find the Mediterranean's strait.
+
+---
+
+## 6. Moisture Transport per Kilometre (`master-3sczxa`, climate model 13)
+
+**Finding.** The "clearly wrong" regions of the section-5 Köppen map (desert across Kazakhstan, Mongolia and northern China; the Chaco; the Horn of Africa) were probed cell by cell. In Central Asia and the Chaco the air was ready to rain (convergence, no lid) but far too dry (15–50% of saturation). Two experiments ruled out the dry-ground lock-in as the main cause (removing the recycling penalty: +10–15%; ignoring the rough pass's dryness: +15–25%). The cause was structural: each pass moves air about 0.6 of a cell but rained out a fixed share of its vapour, so moisture reached inland a fixed number of *cells*, not kilometres. The *Solve on grid level* setting therefore changed the climate itself:
+
+| Station (world level 8) | Climate level 6 | 7 | 8 | Real |
+| :--- | ---: | ---: | ---: | ---: |
+| Moscow | 883 | 466 | 246 | 700 |
+| St Louis | 1582 | 608 | 290 | 1040 |
+| Astana | 284 | 125 | 100 | 320 |
+| Rain bias | `x1.33` | `x0.94` | `x0.73` | `x1.00` |
+
+The thermal pressure was also smoothed on a grid three levels coarser, clamped at level 4, so level 6 smoothed over ~960 km and levels 7–8 over ~480 km.
+
+**Change.**
+- Rain readiness, evaporation (sea and land), cloud fallout, subsidence drying, storm evening and eddy mixing are scaled by the distance air moves in a pass against `MOISTURE_STEP_KM` (85 km), and finer grids run proportionally more passes (*Moisture passes* now counts passes at 85 km; default 60).
+- When a cell would send more than `MAX_SENT` of its water in a pass, eddy mixing gives way first, so the wind carries water at the same speed on every grid.
+- The storm-evening grid (`STORM_GRID_KM` ~240 km) and the thermal-pressure smoothing grid (`SYNOPTIC_KM` ~480 km) have a fixed spacing at every level.
+- Subsidence drying `0.012 → 0.018` per pass (at 85 km) keeps the subtropical deserts dry with the longer reach.
+
+**Reach.** The reference distance sets how far moisture gets. Scan at level 7 (world level 8), against the committed version:
+
+| `MOISTURE_STEP_KM` | Köppen group / exact | `B` share | Stations x1.5 better / worse | Highlands |
+| ---: | :--- | ---: | :--- | :--- |
+| 60 (old level-7 behaviour) | 68% / 32% | 36% | 0 / 0 | unchanged |
+| 85 (chosen) | 70% / 35% | 31% | 3 / 0 | Mexico City 1694 → 2387 |
+| 100 | 69% / 32% | 29% | 8 / 3 | Mexico City 2770 |
+| 120 | 70% / 32% | 27% | 15 / 7 | Mexico City 3208 |
+
+Longer reaches fix more of the interiors but drown the tropical highlands: vapour that no longer rains out on the lowlands condenses on the plateaus (Mexico City, Bogota, Addis Ababa, Antananarivo). Cutting the vapour carried uphill (a 2.5 km scale height) was tried and dropped: applied per pass and per exchange it dried every elevated interior.
+
+**Result (world level 7).** Köppen group 68% → 70%, exact 37% → 37%, rain bias `x0.94` → `x1.02`, January / July MAE 4.4 / 3.2 → 4.3 / 3.1 °C, land shares `15/32/21/19/13`; no station got more than `x1.5` worse. Astana 118 → 157 mm (real 320), Novosibirsk 132 → 167 (430), Tashkent 119 → 156 (440), Berlin 349 → 416 (570), Denver 284 → 327 (400), Cordoba AR 559 → 622 (800), Asuncion 64 → 94 (1400); Mexico City 1319 → 1852 (820), Phoenix 409 → 510 (200). Across climate levels 6 / 7 / 8: Köppen group 70% / 69% / 68%, rain bias `x1.02` / `x1.01` / `x1.03`, Moscow 576 / 504 / 378 mm, St Louis 667 / 627 / 525. Places that depend on resolved terrain (the Andes foothills, the Serra do Mar, the Tuwaiq escarpment) still change with the level. The climate step takes 1.2 s / 5.1 s / 34 s at levels 6 / 7 / 8 (before: 1.4 / 6.9 / 26.5 s).
+
+**Still wrong.** Central Asia gets about half its real rain, the Chaco a fifteenth, and the Horn of Africa four to five times its rain; tropical highlands are too wet. Going further needs, in this order: orographic rain that removes the climbing air's lower layers once (not per pass), so the reach can be lengthened; monthly (not yearly) upwelling for the Somali coast; and a real low-level jet for the Chaco and the Horn, which the diagnostic wind model cannot make.
+

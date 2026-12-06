@@ -10,6 +10,7 @@
 //! It writes report.txt, stations.json and maps (koppen, p_ann, p_jan, p_jul
 //! with wind arrows, t_jan, t_jul, cont) to the out-dir.
 //! FWM_PROBE="Moscow,Delhi" also prints those places month by month.
+//! FWM_CLIMATE_LEVEL=6 solves the climate on another grid level (default 7).
 //!
 //! The station values were compiled by hand as approximate climate normals
 //! (about ±1 °C, ±15% rain); they are a yardstick, not a dataset.
@@ -104,6 +105,10 @@ fn main() {
     std::fs::create_dir_all(out).unwrap();
     let mut p = WorldParams::default();
     p.planet.grid_level = level;
+    // FWM_CLIMATE_LEVEL solves the climate on another grid level (default 7).
+    if let Some(cl) = std::env::var("FWM_CLIMATE_LEVEL").ok().and_then(|v| v.parse().ok()) {
+        p.climate.climate_level = cl;
+    }
     // "-" instead of a heightmap: a generated world (seed as the fourth
     // argument), for a look at its maps; the station scores then mean nothing.
     if hm == "-" {

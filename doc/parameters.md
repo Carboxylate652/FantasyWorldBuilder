@@ -65,7 +65,7 @@ Every parameter of the twelve steps, with its default and meaning. This file is 
 | `dry_heat` | Dry-ground heat × (0–3) | `1.0` | Dry ground swings further with the seasons than moist ground (1 = a desert summer about 9 °C hotter and its winter 4 °C colder). |
 | `plateau_lapse_c_per_km` | Plateau lapse rate (°C/km) (0–12) | `4.5` | Temperature drop per km of height of broad highlands and plateaus, which warm the air above them (peaks and valleys within them follow the free-air lapse rate). |
 | `orographic` | Orographic rain × (0–4) | `1.0` | Orographic rain strength: wet air forced up a slope condenses part of its vapour into cloud that rains out over the slope and the crest (1 = 63% within 800 m of climb), and rain shifts onto slopes facing the wind on the world grid. |
-| `moisture_passes` | Moisture passes (20–300) | `90` | — |
+| `moisture_passes` | Moisture passes (20–300) | `60` | Passes of the moisture solve, counted at 85 km grid spacing (finer climate grids run proportionally more, so moisture reaches as far inland at every level). More passes settle the rain further inland. |
 | `heat_diffusion` | Poleward heat transport (0.1–2) | `0.68` | Heat transport toward the poles (W/m²/K, North's D). |
 | `thermal_wind` | Thermal winds × (0–3) | `1.0` | Strength of winds driven by thermal pressure systems (monsoons, continental highs). |
 | `monsoon` | Monsoon × (0–1) | `1.0` | How far the tropical rain belt follows the summer heat of the continents (0 = the same latitude all round the planet, 1 = fully: monsoons). |

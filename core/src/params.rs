@@ -155,6 +155,9 @@ pub struct ClimateParams {
     /// 63% within 800 m of climb), and rain shifts onto slopes facing the wind
     /// on the world grid.
     pub orographic: f64,
+    /// Passes of the moisture solve, counted at 85 km grid spacing (finer
+    /// climate grids run proportionally more, so moisture reaches as far
+    /// inland at every level). More passes settle the rain further inland.
     pub moisture_passes: u32,
     /// Heat transport toward the poles (W/m²/K, North's D).
     pub heat_diffusion: f64,
@@ -186,7 +189,7 @@ impl Default for ClimateParams {
             dry_heat: 1.0,
             plateau_lapse_c_per_km: 4.5,
             orographic: 1.0,
-            moisture_passes: 90,
+            moisture_passes: 60,
             heat_diffusion: 0.68,
             thermal_wind: 1.0,
             monsoon: 1.0,

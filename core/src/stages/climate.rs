@@ -704,9 +704,13 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
         })
         .collect();
     let warm_current_c: Vec<f64> = gyre.iter().map(|g| g.0).collect();
-    // A coarser grid of the same family, for features that span hundreds of
-    // km (travelling storms, the size of ocean basins).
-    let storm_grid = Grid::new(cl.saturating_sub(2).max(3));
+    // A coarser grid of the same family, about STORM_GRID_KM between cells
+    // whatever the climate level, for features that span hundreds of km
+    // (travelling storms, the size of ocean basins).
+    let storm_grid = {
+        let down = (STORM_GRID_KM / spacing_km).log2().round().max(0.0) as u32;
+        Grid::new(cl.saturating_sub(down).clamp(3.min(cl), cl))
+    };
     let storm_xfer = GridTransfer::new(coarse, &storm_grid);
     // How much of the surroundings (~1,500 km) is sea: an ocean coast is open,
     // an enclosed sea is not.
@@ -1205,6 +1209,14 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
     // ---- moisture and precipitation (coarse, months in parallel): raw rain
     // of the listed months.
     let storm_center = belts.ferrel - 13.0;
+    // Each pass moves air about TRANSPORT_STEP of a cell, so a pass on a fine
+    // grid is a shorter stretch of time than on a coarse one. Everything that
+    // happens per unit of time (rain, evaporation, cloud falling out, storms,
+    // eddies) is scaled by the length of the pass against MOISTURE_STEP_KM,
+    // and the solve runs proportionally more passes, so moisture reaches as
+    // far inland at every climate level.
+    let pass_k = spacing_km / MOISTURE_STEP_KM;
+    let storm_every = ((STORM_EVERY as f64) / pass_k).round().max(1.0) as usize;
     let moisture = |wind_m: &[Vec<Vec3>], wind_syn: &[Vec<Vec3>], t_sl: &[Vec<f32>], t_air: &[Vec<f32>], line: &[Vec<f32>], sea: &SeaAir, soil_water: Option<&[Vec<f64>]>, dry: Option<&[Vec<f32>]>, months: &[usize], passes: usize| -> Vec<Vec<f64>> {
         months
             .par_iter()
@@ -1239,9 +1251,10 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     .collect();
                 let mut out_w = vec![0.0f64; nbr_idx.len()];
                 let mut stay = vec![0.0; nc];
+                let mut eddy_w = vec![0.0f64; nbr_idx.len()];
                 for j in 0..nc {
                     let range = nbr_off[j] as usize..nbr_off[j + 1] as usize;
-                    let mut sent = 0.0;
+                    let (mut sent_flux, mut sent_eddy) = (0.0, 0.0);
                     for e in range.clone() {
                         let i = nbr_idx[e] as usize;
                         // `edge_in[e]` points into j, so outflow is against it.
@@ -1249,17 +1262,22 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         // Damp horizontal eddy mixing across steep terrain steps so
                         // sea-level humidity does not diffuse straight up coastal cliffs.
                         let dh = (h_c[i] - h_c[j]).abs();
-                        let eddy = 0.5 * (mix[i] + mix[j]) * (-dh / 1200.0).exp() * edge_mix[e] / coarse.area[j];
-                        out_w[e] = flux + eddy;
-                        sent += out_w[e];
+                        let eddy = 0.5 * (mix[i] + mix[j]) * (-dh / 1200.0).exp() * edge_mix[e] / coarse.area[j] / pass_k;
+                        out_w[e] = flux;
+                        eddy_w[e] = eddy;
+                        sent_flux += flux;
+                        sent_eddy += eddy;
                     }
-                    if sent > 0.85 {
-                        for e in range {
-                            out_w[e] *= 0.85 / sent;
-                        }
-                        sent = 0.85;
+                    // No cell sends more than MAX_SENT of its water in a pass:
+                    // eddies give way first, so the wind carries water at the
+                    // same speed on every grid.
+                    let flux_k = if sent_flux > MAX_SENT { MAX_SENT / sent_flux } else { 1.0 };
+                    let room = (MAX_SENT - sent_flux * flux_k).max(0.0);
+                    let eddy_k = if sent_eddy > room { room / sent_eddy } else { 1.0 };
+                    for e in range {
+                        out_w[e] = out_w[e] * flux_k + eddy_w[e] * eddy_k;
                     }
-                    stay[j] = 1.0 - sent;
+                    stay[j] = 1.0 - sent_flux * flux_k - sent_eddy * eddy_k;
                 }
                 // What arrives from each neighbour, per unit of what it holds:
                 // cells differ in area, and water is carried, not concentration.
@@ -1409,7 +1427,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // Over parched ground the air is dry far up: showers
                     // evaporate before they land.
                     let parched = 1.0 - DRY_GROUND_CAP * dry_v * (1.0 - wf);
-                    rain_rate[i] = (RAIN_RATE * lm * slope * shadow * cold_coast * convect * parched).clamp(0.0005, 0.5);
+                    rain_rate[i] = (RAIN_RATE * lm * slope * shadow * cold_coast * convect * parched).clamp(0.0005, 0.5) * pass_k;
                     // Saturation capacity mostly tracks free air, with a modest
                     // dry-ground surface heating contribution.
                     sat[i] = qsat(0.25 * t_sl[m][i] as f64 + 0.75 * t_air[m][i] as f64 - drop_c[i]);
@@ -1421,12 +1439,12 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // coastal stratus/fog or mixes aloft instead of dumping rain.
                     cond_eff[i] = (1.0 - 0.55 * dry_v * (1.0 - wf)) * (1.0 - subside).powi(2) * cold_coast.powi(3);
                     // Subsiding subtropical highs entrain drier air from aloft.
-                    sub_dry[i] = 1.0 - 0.012 * subside * (1.0 - wf);
+                    sub_dry[i] = 1.0 - SUBSIDENCE_DRYING * pass_k * subside * (1.0 - wf);
                     sink[i] = subside;
                     // Open water (ocean and lakes) moistens the air toward
                     // saturation, faster in wind; narrow enclosed seas moisten
                     // only a shallower boundary layer than the open ocean.
-                    evap[i] = wf * (0.35 + 0.65 * if enclosed[i] { ENCLOSED_SEA_EVAP } else { smoothstep(UPWELL_OPEN.0 - 0.15, UPWELL_OPEN.0 + 0.05, sea_wide[i]) }) * EVAPORATION_RATE * (0.4 + 0.6 * wind[i].len().min(2.0));
+                    evap[i] = wf * (0.35 + 0.65 * if enclosed[i] { ENCLOSED_SEA_EVAP } else { smoothstep(UPWELL_OPEN.0 - 0.15, UPWELL_OPEN.0 + 0.05, sea_wide[i]) }) * EVAPORATION_RATE * pass_k * (0.4 + 0.6 * wind[i].len().min(2.0));
                     // Land gives back part of its rain, more where it is warm
                     // and vegetated (never all: the rest runs off, so rain
                     // inland needs moisture from the sea; parched deserts have
@@ -1469,7 +1487,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                         // into cloud (dry air lifted slightly stays unsaturated).
                         let cond = ((inflow / m) * lift[i] * smoothstep(0.30, 0.95, v / sat[i])).min(v);
                         v -= cond;
-                        v += evap[i] * (sat[i] - v).max(0.0) + soil[i].min(LAND_EVAPORATION_RATE * (sat[i] - v).max(0.0));
+                        v += evap[i] * (sat[i] - v).max(0.0) + soil[i].min(LAND_EVAPORATION_RATE * pass_k * (sat[i] - v).max(0.0));
                         let mut c = (cl[i] * stay[i] + inflow_cl) / m + cond;
                         // Cloud that comes down a lee side evaporates into
                         // air that has room for it.
@@ -1489,7 +1507,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                             v = sat[i];
                         }
                         // Cloud under a subsidence inversion (stratocumulus) hardly rains.
-                        let rc = c * CLOUD_FALLOUT * (1.0 - 0.8 * sink[i]);
+                        let rc = c * (CLOUD_FALLOUT * pass_k).min(1.0) * (1.0 - 0.8 * sink[i]);
                         let rain = r + rc;
                         w_next[i] = v;
                         cl_next[i] = c - rc;
@@ -1504,7 +1522,7 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
                     // storm belts over a wide area (the mean wind alone would
                     // leave the land downwind of mountains and far from the
                     // sea with none, summer or winter).
-                    if pass % STORM_EVERY == STORM_EVERY - 1 {
+                    if pass % storm_every == storm_every - 1 {
                         wide_sum.iter_mut().for_each(|x| *x = 0.0);
                         for i in 0..nc {
                             wide_sum[storm_xfer.nearest[i] as usize] += w[i] * coarse.area[i];
@@ -1575,7 +1593,8 @@ pub fn solve(ctx: &Ctx, elev_f: &[f32], water_f: &[u8]) -> StepOutput {
             .collect()
     };
 
-    let passes = cp.moisture_passes.max(10) as usize;
+    // (`moisture_passes` counts passes at MOISTURE_STEP_KM.)
+    let passes = ((cp.moisture_passes.max(10) as f64) / pass_k).round() as usize;
     let (line0, _ms0, syn0, unit0) = winds_for(&t0, &t0);
     ctx.progress(0.38, "Finding the dry lands");
     // A quick rain estimate (four months, fewer passes) tells which lands are
@@ -1788,12 +1807,21 @@ const STORM_MIX: f64 = 0.2;
 const TRADE_CAP: f64 = 0.5;
 /// How much more readily air rains in the middle of the storm belts.
 const STORM_RAIN: f64 = 2.0;
-/// Every STORM_EVERY passes, this share of the vapour in the middle of the
-/// storm belts is evened out over several hundred km (STORM_REACH smoothing
-/// passes on a grid two levels coarser).
+/// Every STORM_EVERY passes (at MOISTURE_STEP_KM), this share of the vapour in
+/// the middle of the storm belts is evened out over several hundred km
+/// (STORM_REACH smoothing passes on a grid of about STORM_GRID_KM).
 const STORM_EVERY: usize = 3;
 const STORM_SPREAD: f64 = 1.0;
 const STORM_REACH: usize = 8;
+const STORM_GRID_KM: f64 = 240.0;
+/// Grid spacing (km) at which the per-pass rates of the moisture solve hold
+/// as written; on other grids they are scaled by the spacing against this.
+const MOISTURE_STEP_KM: f64 = 85.0;
+/// The most of its water a cell sends to its neighbours in one pass.
+const MAX_SENT: f64 = 0.85;
+/// Share of its vapour that sinking air over land loses per pass (at
+/// MOISTURE_STEP_KM) to the dry air it draws down from aloft, at full subsidence.
+const SUBSIDENCE_DRYING: f64 = 0.018;
 /// Share of its readiness to rain that air over parched ground loses.
 const DRY_GROUND_CAP: f64 = 0.45;
 /// Share of the gap to saturation that open water closes per pass in a wind of
