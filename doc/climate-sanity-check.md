@@ -411,3 +411,59 @@ Applying the monthly strength with a monthly cap instead (no persistent part) wa
 
 **Conclusion.** Equatorial East Africa is dry on Earth because of the descending branch of the Walker circulation over the western Indian Ocean and the divergent Somali low-level jet. The diagnostic wind model has neither; a fix would have to add one of them as an explicit process rather than tune what exists.
 
+---
+
+## 8. Winter Continentality & the Siberian High (`climate/winter-continentality`, climate model 14)
+
+**Diagnosis.** Probing the 27 mid- and high-latitude Northern Hemisphere stations on `v0.4.0` (`88618f2`, climate model 13) showed four linked causes behind the January errors (`Jan MAE 4.3 °C`, bias `+1.5 °C`):
+
+1. **`cont_shift` heated mid-latitude oceans and west coasts.** `cooling * (0.45 + 0.85 * winter_w) * (cbar - cont)` had no `land` mask, so open oceans at `40°–60°N` (`cont = 0`, `cbar ≈ 0.65`) received `+5 to +7.5 °C` of artificial winter warming (`Vancouver +6.5`, `Seattle +5.8`, `Paris +4.6`, `London +3.1`, `Tokyo +8.3`, zonal `40..50 +2.0 °C` and `50..60 +2.4 °C`).
+2. **No synoptic winter cold dome below `50°N`, while post-advection `inv` froze western Russia.** `inv` started at `50°N`, gated only on short-range `cont > 0.74` (which saturated within ~2,000 km of the Atlantic) and was added after `advect_temperature`. As a result, Manchuria, Mongolia, Kazakhstan, North China and southern Canada got no cold dome and no cold advection (`Vladivostok +15.3`, `Harbin +14.3`, `Seoul +12.9`, `Urumqi +10.8`, `Winnipeg +9.7`, `Astana +9.3`), while western Russia (`Arkhangelsk -16.0`, `Murmansk -12.1`, `Moscow -9.8`) took the full inversion.
+3. **Marginal/enclosed seas and `open_sea` distorted coastal continentality.** `open_sea` (`smoothstep(0.45, 0.90, sea_smooth)`) suppressed coastal Atlantic ocean cells right off Europe, while `maritime()` gave enclosed/narrow marginal seas full open-ocean moderating strength with `MARITIME_ANY_SIDE = 0.30` bleeding sea warmth upwind onto offshore winter coasts.
+4. **Coastal Antarctica (`McMurdo`) failed the ice-sheet test.** `sheet_c` checked only `warmest < +3 °C` on bare-soil `t0`, leaving McMurdo (`77.9°S`) as bare land (`Jan +11.9` vs `-3.0`, `Dsd`).
+
+**Changes (`core/src/stages/climate.rs`, `MODEL_VERSION[Step::Climate] = 14`).**
+- **Downwind continental winter fetch (`DEEP_FETCH_KM = 4400 km`).** Computed inside `maritime()` alongside `mar` with mountain blocking (`0.65 * block_k`) and unfrozen-ocean reset (`open_sea` ramp `0.25..0.72`; enclosed and narrow marginal seas discounted; `MARITIME_ANY_SIDE` `0.30 → 0.18`). Winter air crossing flat plains from an open ocean stays mild for ~2,000 km (Western/Central Europe) and progressively cools into a continental air mass across Eurasia (`4,000–8,000 km`) or immediately behind major cordilleras (the Rockies).
+- **Two-layer winter cooling replacing `cont_shift`.**
+  1. A **synoptic winter cold dome** (`WINTER_DOME_C = 16.0`, scaled by `continental_cooling / 12`, `land_mass = 1 - sea_wide`, `smoothstep(24, 46, abs_lat)`, `smoothstep(0.45, 0.92, fetch_m)`, plus an `8%` high-latitude summer snow-thaw residual) enters `local` *before* `advect_temperature` and feeds into `wind.rs`, naturally strengthening the Siberian/Canadian winter thermal highs and advecting cold air onto eastern coasts (`CARRY_LAND_KM` `700 → 950`, `CARRY_SEA_KM` `300 → 320`).
+  2. A **shallow polar radiative inversion** (`WINTER_INVERSION_C = 20.0`) is restricted post-advection to deep polar interiors (`58°–67°`, `land_mass 0.50..0.82`, `fetch_m 0.74..0.92`, `1 - coast_ocean`), capturing Yakutia without freezing western Russia.
+- **Winter-only Ferrel tilt relaxation (`belt_wind`).** Relaxes the hardcoded Ferrel poleward wind component from `0.30 * w` to `0.20 * w` in peak midwinter only (leaving summer and equinoctial winds untouched so rainfall is preserved), allowing Siberian/Canadian High clockwise outflow (`v < 0`) to reach East Asia and eastern North America.
+- **Smoothed subpolar warm drift (`gyre`).** `SUBPOLAR_WARM` `1.5 → 1.75` (`gauss(62°, 14°)`), `west_cold` `gauss(48°, 10°)`, smoothed ~500 km across ocean cells so narrow subpolar islands do not flip the warm eastern-basin drift to cold water.
+- **Polar glaciation check (`sheet_c`).** Uses `warmest.min(ann + 20.0)` so deeply frozen polar margins (`McMurdo`) glaciate as ice sheets while Arctic Siberia (`Yakutsk`, `Verkhoyansk`, `Tiksi`) remains ice-free in summer.
+
+**Results (on `earth16.png`).**
+
+| Metric | `v0.4.0` L7 | Now L7 | Now W8 / C6 | Now W8 / C7 | Now W8 / C8 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| January temp MAE (bias) | `4.3 °C` (`+1.5`) | **`3.1 °C`** (`-0.3`) | `3.1 °C` (`+0.1`) | **`3.0 °C`** (`-0.1`) | **`3.0 °C`** (`-0.1`) |
+| July temp MAE (bias) | `3.1 °C` (`-1.3`) | `3.3 °C` (`-1.4`) | `3.2 °C` (`-1.3`) | `3.3 °C` (`-1.5`) | `3.4 °C` (`-1.7`) |
+| Annual precip factor (bias) | `x1.89` (`x1.02`) | **`x1.88`** (`x0.99`) | `x1.84` (`x0.99`) | `x1.86` (`x0.98`) | `x1.89` (`x0.99`) |
+| Köppen group / exact match | `70%` / `37%` | **`73%`** / **`38%`** | `71%` / `34%` | `72%` / `35%` | **`74%`** / **`37%`** |
+| Zonal T MAE / P factor | `2.2 °C` / `x1.59` | `2.3 °C` / **`x1.56`** | `2.3 °C` / `x1.54` | `2.3 °C` / `x1.55` | `2.3 °C` / `x1.57` |
+| Köppen land shares `A/B/C/D/E` | `15/32/21/19/13` | `14/32/19/21/14` | `14/32/19/20/15` | `14/32/19/20/15` | `15/31/19/20/15` |
+
+At level 7, **36 stations improved by ≥ 2 °C in January** against 10 that worsened by ≥ 2 °C (precipitation: 2 improved by ≥ ×1.5, 1 worsened). Key January shifts (observed / `v0.4.0` → now):
+
+| Station | Real Jan | `v0.4.0` | Now | Note |
+| :--- | ---: | ---: | ---: | :--- |
+| Vladivostok | `-12.0` | `+3.3` (`+15.3`) | **`-10.1`** (`+1.9`) | +13.4 °C better |
+| Arkhangelsk | `-12.5` | `-28.5` (`-16.0`) | **`-15.5`** (`-3.0`) | +13.0 °C better |
+| McMurdo | `-3.0` | `+11.9` (`+14.9`) | **`-5.2`** (`-2.2`) | `Dsd → EF` |
+| Harbin | `-17.5` | `-3.2` (`+14.3`) | **`-15.3`** (`+2.2`) | +12.1 °C better (`Dwa`) |
+| Urumqi | `-12.5` | `-1.7` (`+10.8`) | **`-10.6`** (`+1.9`) | +8.9 °C better |
+| Verkhoyansk | `-45.0` | `-35.3` (`+9.7`) | **`-44.0`** (`+1.0`) | +8.7 °C better |
+| Ulaanbaatar | `-21.5` | `-12.7` (`+8.8`) | **`-22.6`** (`-1.1`) | +7.7 °C better |
+| Astana | `-14.5` | `-5.2` (`+9.3`) | **`-12.0`** (`+2.5`) | +6.8 °C better |
+| Wuhan | `+4.0` | `+11.0` (`+7.0`) | **`+4.6`** (`+0.6`) | +6.4 °C better |
+| Montreal | `-10.0` | `-2.4` (`+7.6`) | **`-11.7`** (`-1.7`) | +5.9 °C better |
+| Seoul | `-2.0` | `+10.9` (`+12.9`) | **`+5.1`** (`+7.1`) | +5.8 °C better |
+| Churchill | `-26.0` | `-17.6` (`+8.4`) | **`-23.0`** (`+3.0`) | +5.4 °C better |
+| Chicago | `-4.0` | `+1.2` (`+5.2`) | **`-4.5`** (`-0.5`) | `Cfa → Dfa` exact |
+| London / Paris | `+5.5 / +4.9` | `+8.6 / +9.5` | **`+5.3 / +7.1`** | bogus ocean warming gone |
+| Vancouver / Seattle | `+4.0 / +5.5` | `+10.5 / +11.3` | **`+7.7 / +9.0`** | ~3 °C better |
+| Moscow / Kyiv | `-6.5 / -3.5` | `-16.3 / -5.9` | `-15.0 / -11.4` | still too cold (SW wind crosses enclosed seas/ranges) |
+| Reykjavik / Svalbard | `0.0 / -12.0` | `-11.1 / -27.8` | `-13.8 / -28.5` | still in polar-easterly ice-cap outflow |
+
+Generated fantasy worlds (seeds 1–3 at level 7) show coherent mild west coasts (`Cfb`/`Csa`), smooth east-side winter cold domes on large mid/high-latitude continents (`Dfb`/`Dwb`/`Dwa`/`Dfc`), and clean polar ice caps, with consistent metrics across climate levels 6, 7 and 8.
+
+
