@@ -571,3 +571,59 @@ Tried and not kept:
 - Lanzhou and Urumqi are still 5–7 °C too hot.
 - The Southern Hemisphere summer coasts are too warm: Melbourne +7.7, Adelaide +6.0.
 - New York is unchanged at −6.8 °C in January. It needs coastal mixing weighted by open-ocean warmth (issue #23), left for a follow-up.
+
+## 11. Chaco and Central Asia Dryness (`master-3sczxa`, climate model 17)
+
+**Diagnosis** (issue #24). Probing the moisture solve cell by cell showed five causes:
+- **Frozen ground lost the rain recycled into it.** Half of the rain that land gives back comes from the soil store, and below about 10 °C that half was set to zero rather than returned to the air. In frozen interiors (Astana, Omsk, Novosibirsk, Irkutsk), only 0.225 of the rain came back per pass. Atlantic air was stripped to 41–45% relative humidity by the time it crossed Europe, just at the layered-rain threshold, so winter snow stopped (Novosibirsk January 0 mm).
+- **The yearly soil store was deleted in the frozen months** instead of coming back as snowmelt, losing 25–30% of annual soil water in snowy interiors.
+- **Orographic rain was counted three times.** An uphill step triggered the slope gain, the lifted cloud and full supersaturation together. Recycled water was added to air that was already saturated. Mountain rims came out 2–3.5× too wet (Mexico City 2638 mm, Antananarivo 4410), and the global rain calibration then scaled lowlands and interiors down.
+- **Easterly trades hit the Andes head-on.** Section 8's turn only deflects wind blowing *away* from a range. Trade winds blowing *toward* the Andes kept their equatorward tilt and sank (Asunción's subsidence 0.94–0.97, even in humid months) instead of turning poleward as the low-level jet.
+- **The first moisture pass locked the Chaco in as desert.** It runs before summer heat creates the Chaco low, found the ground parched all year, and that dryness then shut off rain in the full pass. The cap on sinking air beyond a monsoon trough was lifted only for maritime air.
+
+**Changes (`core/src/stages/climate.rs`, `core/src/stages/wind.rs`).**
+- **Recycling:** what frozen ground cannot store goes back to the air, and cold land gives back more (`0.55 + 0.40 × smoothstep(−10, 16 °C)`, was `0.45 + 0.50 × smoothstep(0, 16 °C)`). Recycled water no longer pushes air past saturation.
+- **Soil store:** the yearly store is released over the thawed months only, so the year's total is kept.
+- **Orographic rain:** gain 1.65 → 0.85, cloud climb 850 → 1,700 m, and condensation × `e^(−height / 2.5 km)` (part of the moist layer flows around high ground).
+- **Trade-wind jet:** away from the equator (ramping in from 5° to 15°), an easterly blowing toward a high range to its west turns poleward along it. It uses the same barrier table as section 8, over a shorter reach.
+- **Low-level jet unlock:** a strong poleward wind lifts up to 75% of the first pass's parched-ground penalty, and breaks the cap beyond a monsoon trough.
+
+The test `culture_editor_and_locks` split culture A with a line through the midpoint of its two farthest provinces. On seed 9 that midpoint now lies in the ocean, so the line is centred on A's province nearest it; the test passes with both climates.
+
+**Results** (133 stations; issue #24's numbers reproduced exactly at all four levels and on seeds 1–3):
+
+| World / climate level | Model 16: Jan / Jul MAE, rain factor (bias), zonal rain, Köppen | Model 17 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 3.01 / 3.12 °C, x1.91 (x0.98), x1.50, 74% / 41% | 3.05 / 3.09 °C, **x1.72** (x1.05), **x1.41**, **78% / 44%** |
+| 7 / 6 | 3.01 / 3.11 °C, x1.86 (x0.98), x1.49, 70% / 35% | 3.05 / 3.06 °C, **x1.72** (x1.05), **x1.41**, **74% / 38%** |
+| 8 / 7 | 2.93 / 3.10 °C, x1.90 (x0.96), x1.50, 71% / 35% | 2.98 / 3.07 °C, **x1.74** (x1.03), **x1.40**, **76% / 40%** |
+| 8 / 8 | 2.98 / 3.17 °C, x1.94 (x0.98), x1.52, 72% / 33% | 3.01 / 3.13 °C, **x1.75** (x1.05), **x1.42**, **76% / 39%** |
+
+| Station (annual rain, mm, level 7) | Real | Model 16 | Model 17 |
+| :--- | ---: | ---: | ---: |
+| Asunción | 1126 | 77 (BWh) | 180 (BWh) |
+| Astana | 310 | 204 | 365 |
+| Omsk | 390 | 257 (BSk) | **458 (Dfb)** |
+| Novosibirsk | 401 | 165 | 274 |
+| Tashkent | 395 | 122 (BWk) | 208 (BSk) |
+| Moscow | 690 | 454 (Dwb) | **740 (Dfb)** |
+| Winnipeg | 503 | 269 (BSk) | **451 (Dfb)** |
+| Mexico City | 834 | 2638 | 1989 |
+| São Paulo | 1460 | 2852 | 1789 |
+| Lima | 29 | 821 | 568 |
+
+- **Köppen at level 7:**
+  - Seven places gain their group: Omsk, Winnipeg, Edmonton, Arkhangelsk, Yakutsk, Ulaanbaatar and Lima.
+  - Two lose it: Jakarta (Am → BSh, 518 mm against 1763) and Denver (BSk → Csa, 495 mm against 395).
+- **Land shares** at level 7 go from 14/32/20/20/14 to 14/27/20/24/15, closer to Earth's 19/30/14/24/13 for B and D.
+- **Generated worlds** (seeds 1–3) move by at most 2 points in a land share.
+- **The rain shadow is weaker but still clear.** On the orographic test world:
+  - windward slopes get 1.30× the rain they would get without orographic rain (was 1.24×), and lee slopes 1.22× (was 1.06×);
+  - windward slopes get 1.69× the rain of lee slopes (was 1.80×).
+- **Without the orographic part,** the rest scores 77% / 43% at level 7 and 74% / 37% at 8/8, with a rain bias of x1.12. So that part is kept.
+
+**Still wrong.**
+- **The Chaco core** reaches only about a sixth of its real rain (Asunción 180 mm). January there is 6.4 °C too hot (was +3.8). The all-land energy balance has no forest evaporation, and turning Asunción's wind inland lowers its maritime share. Winter subsidence still gives it almost nothing from May to August, and the turned winds still do not converge.
+- **Wetter lee and interior places:** Kyiv 602 → 937 mm (real 619), Salt Lake City 838 → 1183 (410), Harbin 858 → 1079 (528).
+- **Drier places:** Jakarta 621 → 518 (1763), Windhoek 285 → 200 (355).
+- **Still too dry:** Irkutsk (135 mm against 407) and Chongqing, with their own wind and monsoon-trough deficits.

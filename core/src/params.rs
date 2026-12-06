@@ -155,7 +155,7 @@ pub struct ClimateParams {
     pub plateau_lapse_c_per_km: f64,
     /// Orographic rain strength: wet air forced up a slope condenses part of
     /// its vapour into cloud that rains out over the slope and the crest (1 =
-    /// 63% within 800 m of climb), and rain shifts onto slopes facing the wind
+    /// 63% within 1,700 m of climb), and rain shifts onto slopes facing the wind
     /// on the world grid.
     pub orographic: f64,
     /// Passes of the moisture solve, counted at 85 km grid spacing (finer

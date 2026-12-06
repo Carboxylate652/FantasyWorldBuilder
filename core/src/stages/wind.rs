@@ -108,6 +108,32 @@ impl Barriers {
         let up = row[k0] as f64 * (1.0 - t) + row[(k0 + 1) % BARRIER_DIRS] as f64 * t;
         (up * smooth01(away / BARRIER_AWAY), range)
     }
+
+    /// For a wind blowing along unit vector `d` at cell `i`: how strongly a high
+    /// range ahead of it blocks low-level flow blowing toward the range, and the
+    /// weighted direction toward the ranges.
+    fn ahead(&self, g: &Grid, i: usize, d: Vec3) -> (f64, Vec3) {
+        let row = &self.b[i * BARRIER_DIRS..(i + 1) * BARRIER_DIRS];
+        if row.iter().all(|&x| x <= 0.0) {
+            return (0.0, Vec3::ZERO);
+        }
+        let (e, n) = g.pos[i].east_north();
+        let sum = row.iter().enumerate().fold(Vec3::ZERO, |acc, (k, &b)| {
+            let az = std::f64::consts::TAU * k as f64 / BARRIER_DIRS as f64;
+            acc + (e * az.cos() + n * az.sin()) * b as f64
+        });
+        if sum.len() < 1e-6 {
+            return (0.0, Vec3::ZERO);
+        }
+        let range = sum.normalized();
+        let toward = d.dot(range).max(0.0);
+        let a = d.dot(n).atan2(d.dot(e)).rem_euclid(std::f64::consts::TAU);
+        let f = a / std::f64::consts::TAU * BARRIER_DIRS as f64;
+        let k0 = (f.floor() as usize) % BARRIER_DIRS;
+        let t = f - f.floor();
+        let dn = row[k0] as f64 * (1.0 - t) + row[(k0 + 1) % BARRIER_DIRS] as f64 * t;
+        (dn * smooth01(toward / BARRIER_AWAY), range)
+    }
 }
 
 /// The ranges around every cell of the climate grid (independent of the
@@ -371,13 +397,28 @@ pub fn dynamic_winds(
                 let sp = w_syn.len();
                 if turn > 0.0 && sp > 0.1 {
                     let d = w_syn * (1.0 / sp);
-                    let lat_w = 1.0 - smooth01((g.lat[i].to_degrees().abs() - BARRIER_LAT.0) / (BARRIER_LAT.1 - BARRIER_LAT.0));
-                    let (b, range) = barriers.behind(g, i, d);
-                    let b = (turn * lat_w * b).min(1.0);
+                    let abs_lat = g.lat[i].to_degrees().abs();
+                    let lat_w = 1.0 - smooth01((abs_lat - BARRIER_LAT.0) / (BARRIER_LAT.1 - BARRIER_LAT.0));
+                    let (b_beh, range_beh) = barriers.behind(g, i, d);
+                    // Easterly trade winds approaching a high western meridional wall
+                    // cannot climb it and deflect poleward as a low-level jet (outside
+                    // the equatorial band where Coriolis is negligible, over a shorter
+                    // upwind blocking reach than downwind blocking).
+                    let (b_ah, range_ah) = barriers.ahead(g, i, d);
+                    let cor = smooth01((abs_lat - 5.0) / 10.0);
+                    let u_west = (-d.dot(e)).max(0.0);
+                    let wall_w = (-range_ah.dot(e)).max(0.0);
+                    let b_trade = 0.8 * cor * b_ah.powf(1.5) * smooth01(u_west / 0.45) * smooth01(wall_w / 0.45);
+                    let (b_raw, range, is_trade) = if b_trade > b_beh { (b_trade, range_ah, true) } else { (b_beh, range_beh, false) };
+                    let b = (turn * lat_w * b_raw).min(1.0);
                     if b > 0.0 {
                         let mut along = g.pos[i].cross(range).normalized();
-                        let ga = gv.dot(along);
-                        let flip = if ga.abs() > 0.1 * gv.len() { ga < 0.0 } else { base[m][i].dot(nn) * along.dot(nn) < 0.0 };
+                        let flip = if is_trade {
+                            (along.dot(nn) * g.lat[i].signum()) < 0.0
+                        } else {
+                            let ga = gv.dot(along);
+                            if ga.abs() > 0.1 * gv.len() { ga < 0.0 } else { base[m][i].dot(nn) * along.dot(nn) < 0.0 }
+                        };
                         if flip {
                             along = along * -1.0;
                         }
