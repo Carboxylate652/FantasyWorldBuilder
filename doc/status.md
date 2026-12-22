@@ -22,7 +22,7 @@ Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.
 - **Cultures:** split by picking provinces (paint into the culture instead, or split by a loop); merge as siblings under one group (a merge joins one culture into another).
 - **Nations:** paint ownership, merge, release a nation, recolour, lock. (Founding, unions, treaties, renames, capital moves, feudal empires and tags exist as directives in a live run.)
 - **Railways:** add/move/delete stations, draw/reroute/delete lines, set opening years, lock lines. (A `railway` directive builds a line in a live run.) Roads and airports have no editor either (directives only).
-- **Continue sim** from an edited state, and an inspector panel for the hovered province.
+- **Continue sim** from an edited state, and editing a province in the place details card (it only shows them).
 
 ### Simulation
 - Stage 3 band state is not carried into Stage 4; nations work on province populations and culture shares.

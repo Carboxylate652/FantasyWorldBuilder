@@ -56,7 +56,7 @@ The desktop shell (Tauri command `api`) and `worldgen serve` (POST `/api/<cmd>` 
 
 | Command | Purpose |
 | --- | --- |
-| `status` | The world's state: steps (done, stale, timings, summaries), parameters, edits |
+| `status` | The world's state: steps (done, stale, timings, summaries), parameters and their defaults, edits |
 | `grid` | Grid geometry for the renderer |
 | `field` | A field's values (binary; `month` for monthly fields) |
 | `wind` | Monthly wind vectors for the overlay |

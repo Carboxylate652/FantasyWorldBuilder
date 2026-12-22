@@ -1,6 +1,8 @@
 // Transport to the Rust core: Tauri IPC inside the desktop app, or HTTP to
 // `worldgen serve` when the UI runs in a plain browser.
 
+import { askText } from './ui';
+
 export const isTauri = '__TAURI_INTERNALS__' in window;
 
 const httpBase: string =
@@ -73,6 +75,9 @@ export async function field(name: string, month?: number): Promise<FieldData | n
 
 // ---- folder dialogs
 
+/** In a browser the engine reads and writes files on its own machine. */
+const SERVE_HINT = 'A path on the computer that runs worldgen serve.';
+
 export async function pickFolder(title: string, save: boolean): Promise<string | null> {
   if (isTauri) {
     const dlg = await import('@tauri-apps/plugin-dialog');
@@ -84,7 +89,7 @@ export async function pickFolder(title: string, save: boolean): Promise<string |
     const p = await dlg.open({ title, directory: true, multiple: false });
     return typeof p === 'string' ? p : null;
   }
-  return window.prompt(`${title}\nFolder path on the machine running worldgen serve:`, '') || null;
+  return (await askText(title, { label: 'Folder', hint: SERVE_HINT }))?.trim() || null;
 }
 
 export async function pickFile(title: string, kind: string, extensions: string[]): Promise<string | null> {
@@ -93,7 +98,7 @@ export async function pickFile(title: string, kind: string, extensions: string[]
     const p = await dlg.open({ title, multiple: false, filters: [{ name: kind, extensions }] });
     return typeof p === 'string' ? p : null;
   }
-  return window.prompt(`${title}\n${extensions.map((e) => e.toUpperCase()).join('/')} path on the machine running worldgen serve:`, '') || null;
+  return (await askText(title, { label: `${extensions.map((e) => e.toUpperCase()).join(' or ')} file`, hint: SERVE_HINT }))?.trim() || null;
 }
 
 export const pickPng = (title: string) => pickFile(title, 'PNG image', ['png']);
@@ -105,5 +110,5 @@ export async function pickSaveFile(title: string, kind: string, extensions: stri
     const p = await dlg.save({ title, defaultPath, filters: [{ name: kind, extensions }] });
     return p ?? null;
   }
-  return window.prompt(`${title}\nFile path on the machine running worldgen serve:`, defaultPath) || null;
+  return (await askText(title, { label: 'File', value: defaultPath, hint: SERVE_HINT }))?.trim() || null;
 }

@@ -4,7 +4,9 @@ import { Grid, angle, eastNorth, fromLatLon, toLatLon, type Vec3 } from './grid'
 import { BOUNDARY, DEPOSITS, ERA_NAMES, INSTITUTION_NAMES, KOPPEN, LAYERS, MONTHS, TERRAIN, TRADE_GOODS, colorize, cultureColor, groupColor, hillshade, nationColor, plateColor, sketchColor, stateColor, type LayerId, type Legend } from './layers';
 import { Renderer, type LineSet, type RibbonSet } from './render';
 import { Noise, SCATTER_STREAM, scatterOctaves, scatterWeight } from './noise';
-import { EDITOR_TOOLS, LIVE_STEPS, STAGE2_START, STAGE3_START, STAGE4_START, STAGE_ENDS, STEPS, TOOLS, type Param, type StepUI, type ToolId } from './schema';
+import { EDITOR_TOOLS, LIVE_STEPS, SECTIONS, STAGE2_START, STAGES, STAGE_ENDS, STEPS, TOOLS, TOOL_ICONS, type Param, type StepUI, type ToolId } from './schema';
+import { icon } from './icons';
+import { $, askConfirm, askText, closePopover, dialogOpen, h, iconButton, keepFocus, menu, openDialog, popoverOpen, toast, togglePopover, type Child, type MenuItem } from './ui';
 
 // ------------------------------------------------------------------ state
 
@@ -22,6 +24,8 @@ type StepStatus = { key: string; title: string; state: 'done' | 'stale' | 'empty
 type Status = {
   steps: StepStatus[];
   params: any;
+  /** Default parameters, for the marks and resets of changed settings. */
+  defaults?: any;
   edits: {
     elevation_import: any | null; province_import: any | null; auto_base: boolean; sketch_base: 'generated' | 'ocean' | 'drawing'; sketch_strokes: number; pins: any[]; arrows: any[];
     plate_strokes: number; elevation_strokes: number; biome_strokes: number; barrier_strokes: number; state_strokes: number; province_strokes: number;
@@ -54,6 +58,15 @@ const S = {
   toolValue: {} as Record<string, number>,
   pinKind: 'auto',
   openStep: 'sketch',
+  /** Stage shown in the side panel, and the step last open in each. */
+  stage: 1,
+  lastStep: { 1: 'sketch', 2: 'states' } as Record<number, string>,
+  /** Foldable groups and explanations the user opened or closed. */
+  sections: new Map<string, boolean>(),
+  sideHidden: false,
+  introHidden: false,
+  /** A directive field waiting for a click on the map. */
+  pick: null as { key: string; kind: string; many: boolean } | null,
   /** Map editor toolbar shown (province, state and goods tools). */
   editor: false,
   /** Version of this build and the last update check. */
@@ -74,46 +87,40 @@ const S = {
   legend: null as Legend | null,
 };
 
-const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
-const h = (tag: string, attrs: Record<string, any> = {}, ...kids: (Node | string | null | undefined | false)[]) => {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'class') el.className = v;
-    else if (v === true) el.setAttribute(k, '');
-    else if (v !== false && v !== null && v !== undefined) el.setAttribute(k, String(v));
-  }
-  for (const c of kids) if (c !== null && c !== undefined && c !== false) el.append(c);
-  return el;
-};
-
 let R: Renderer;
 
 // ------------------------------------------------------------------ boot
 
 async function boot() {
   document.body.innerHTML = '';
+  applyTheme();
   document.body.append(
     h('header', { id: 'topbar' }),
     h('div', { id: 'body' },
-      h('aside', { id: 'steps' }),
+      h('aside', { id: 'side', 'aria-label': 'Stages and steps' },
+        h('div', { id: 'stages', role: 'tablist', 'aria-label': 'Stages' }),
+        h('div', { id: 'steps' }),
+        h('div', { id: 'simpanel', hidden: true })),
       h('main', { id: 'viewport' },
-        h('canvas', { id: 'canvas' }),
-        h('div', { id: 'toolbar' }),
-        h('div', { id: 'brushbar' }),
-        h('div', { id: 'legend' }),
-        h('div', { id: 'simpanel' }),
-        h('div', { id: 'toast' }),
+        h('canvas', { id: 'canvas', 'aria-label': 'Map of the world' }),
+        h('div', { id: 'hud' },
+          h('div', { class: 'hud-left' }, h('div', { id: 'toolbar', role: 'toolbar', 'aria-label': 'Tools', hidden: true }), h('div', { id: 'brushbar', hidden: true })),
+          h('div', { class: 'hud-mid' }, h('div', { id: 'pickbar' }), h('div', { id: 'progress', role: 'status' }), h('div', { id: 'toast', role: 'status' })),
+          h('div', { class: 'hud-right' },
+            h('div', { class: 'mapcard' }, h('div', { id: 'viewbar' }), h('div', { id: 'legend' })),
+            h('div', { id: 'inspector' }),
+            h('div', { id: 'zoom' }, iconButton('minus', 'Zoom out', () => zoomBy(1.35), {}, '−'), iconButton('home', 'Reset the view', resetView, {}, '0'), iconButton('plus', 'Zoom in', () => zoomBy(1 / 1.35), {}, '+')))),
       ),
     ),
-    h('footer', { id: 'statusbar' }, h('span', { id: 'infotags' }), h('span', { id: 'hover' }, 'Hover the planet for cell details.'), h('span', { id: 'progress' })),
+    h('footer', { id: 'statusbar' }, h('span', { id: 'infotags', role: 'group', 'aria-label': 'Details to show' }), h('span', { id: 'hover' }, HOVER_HINT)),
   );
   try {
     R = new Renderer($('#canvas') as HTMLCanvasElement);
   } catch (e) {
-    toast(String(e), true);
+    toast(`The map needs WebGL 2, which is not available here. ${e}`, true);
     return;
   }
+  HOME.dist = R.dist;
   bindCanvas();
   bindKeys();
   renderInfoTags();
@@ -123,7 +130,7 @@ async function boot() {
     await refreshStatus();
   } catch (e) {
     $('#steps').append(h('div', { class: 'error' },
-      'Cannot reach the world engine. ',
+      h('b', {}, 'Cannot reach the world engine. '),
       api.isTauri ? String(e) : h('span', {}, 'Start it with ', h('code', {}, 'worldgen serve --static app/dist'), '.')));
     return;
   }
@@ -132,6 +139,21 @@ async function boot() {
   // A fresh session: generate the sketch so there is something to look at.
   if (S.status!.steps[1].state === 'empty') await run('sketch');
 }
+
+/** Colours of the interface: dark (default), light or as the system. */
+type Theme = 'dark' | 'light' | 'system';
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+function theme(): Theme {
+  try { const t = localStorage.getItem('fwm.theme'); return t === 'light' || t === 'system' ? t : 'dark'; } catch { return 'dark'; }
+}
+function applyTheme() {
+  const t = theme();
+  document.documentElement.dataset.theme = t === 'system' ? (systemDark.matches ? 'dark' : 'light') : t;
+  if (R) { R.updateTheme(); R.requestDraw(); }
+}
+systemDark.addEventListener('change', applyTheme);
+
+const HOVER_HINT = 'Point at the map for details; click a place to pin them.';
 
 // ------------------------------------------------------------------ status & data
 
@@ -148,9 +170,11 @@ function resetHover() {
   clearTimeout(hoverTimer);
   hoverCell = -1;
   lastProbe = null;
+  pinned = null;
+  renderInspector();
   const el = document.querySelector('#hover');
   if (el) {
-    el.textContent = 'Hover the planet for cell details.';
+    el.textContent = HOVER_HINT;
     el.removeAttribute('title');
   }
 }
@@ -186,6 +210,7 @@ async function refreshStatus(st?: Status) {
   renderToolbar();
   renderSim();
   await refreshLayer();
+  refreshPlaces();
 }
 
 function invalidate() {
@@ -258,7 +283,7 @@ async function refreshLayer() {
     if (gen !== layerGen || S.grid !== g) return;
     const fb = e ? colorize('elevation', g, { elevation: e.values }, S.shade, null) : colorize('sketch', g, { sketch: sk?.values }, null, null);
     colors = fb.rgba;
-    legend = { title: `${def.label}: run the ${stepOfLayer(layer)} step to see this layer` };
+    legend = { title: def.label };
   } else {
     const r = colorize(layer, g, f, S.shade, month);
     colors = r.rgba;
@@ -279,7 +304,7 @@ function stepOfLayer(id: LayerId): string {
   const m: Record<string, string> = {
     sketch: 'Continent sketch', plates: 'Plates', crust: 'Plates', boundaries: 'Tectonic relief', elevation: 'Tectonic relief',
     stress: 'Tectonic relief', old_relief: 'Tectonic relief', ocean_age: 'Tectonic relief', temperature: 'Climate', precipitation: 'Climate', wind: 'Climate', continentality: 'Climate',
-    currents: 'Climate', foehn: 'Climate', discharge: 'Hydrology', erosion: 'Hydrology', koppen: 'Biomes', terrain: 'Biomes',
+    currents: 'Climate', foehn: 'Climate', discharge: 'Hydrology & erosion', erosion: 'Hydrology & erosion', koppen: 'Biomes', terrain: 'Biomes',
     habitability: 'Habitability & barriers', barrier: 'Habitability & barriers', springs: 'Habitability & barriers', states: 'States', regions: 'States', provinces: 'Provinces',
     resources: 'Provinces',
     cultures: 'Cultures', culture_groups: 'Cultures', population: 'Cultures', attraction: 'Cultures',
@@ -761,20 +786,7 @@ async function run(to: string): Promise<boolean> {
   S.busy = true;
   renderTopbar();
   renderSteps();
-  const prog = $('#progress');
-  let stopped = false;
-  const poll = setInterval(async () => {
-    if (stopped) return;
-    try {
-      const p = await api.json('progress');
-      if (stopped) return;
-      if (p.running) {
-        const st = STEPS.find((s) => s.key === p.step);
-        prog.innerHTML = '';
-        prog.append(h('span', {}, `${st ? st.title : p.step}: ${p.msg}`), h('progress', { max: 1, value: p.frac }));
-      }
-    } catch { /* ignore */ }
-  }, 150);
+  const stop = pollProgress();
   try {
     const st = await api.json<Status & { ran: string[] }>('run', { to });
     invalidate();
@@ -787,12 +799,12 @@ async function run(to: string): Promise<boolean> {
     toast(String(e), true);
     return false;
   } finally {
-    stopped = true;
-    clearInterval(poll);
+    stop();
     S.busy = false;
-    prog.textContent = '';
     renderTopbar();
     renderSteps();
+    renderSim();
+    refreshPlaces();
   }
 }
 
@@ -859,90 +871,164 @@ function setParam(group: string, key: string, value: number) {
   }, 250);
 }
 
-// ------------------------------------------------------------------ top bar
+// ------------------------------------------------------------------ header and map controls
 
 function renderTopbar() {
-  const st = S.status!;
-  const bar = $('#topbar');
-  bar.innerHTML = '';
-  const name = st.path ? st.path.split(/[\\/]/).filter(Boolean).pop() : 'Untitled world';
-  const busy = isBusy();
-  const btn = (label: string, on: () => void, opts: Record<string, any> = {}) => h('button', { onclick: on, ...opts }, label);
-  const layerSel = h('select', { title: 'Map layer', onchange: (e: Event) => setLayer((e.target as HTMLSelectElement).value as LayerId) });
-  let lastGroup = '';
-  let og: HTMLElement | null = null;
-  for (const l of LAYERS) {
-    if (l.group !== lastGroup) {
-      og = h('optgroup', { label: l.group });
-      layerSel.append(og);
-      lastGroup = l.group;
-    }
-    og!.append(h('option', { value: l.id, selected: l.id === S.layer }, l.label));
-  }
-  const def = LAYERS.find((l) => l.id === S.layer)!;
-  const monthSel = h('select', { title: 'Month', disabled: !def.monthly && !S.overlays.wind, onchange: (e: Event) => {
-    const v = (e.target as HTMLSelectElement).value;
-    S.month = v === '' ? null : Number(v);
-    refreshLayer();
-  } }, h('option', { value: '', selected: S.month === null }, 'Annual'), ...MONTHS.map((m, i) => h('option', { value: i, selected: S.month === i }, m)));
-  const ov = (key: keyof typeof S.overlays, label: string, title?: string) =>
-    h('label', { class: 'check', title: title ?? '' }, h('input', { type: 'checkbox', checked: S.overlays[key], onchange: (e: Event) => {
-      S.overlays[key] = (e.target as HTMLInputElement).checked;
-      if (key === 'latitudes') try { localStorage.setItem('fwm.latitudes', S.overlays.latitudes ? '1' : '0'); } catch { /* ignore */ }
-      renderTopbar();
-      refreshOverlays();
-    } }), label);
-  bar.append(
-    h('div', { class: 'brand' }, h('span', { class: 'logo' }), h('b', {}, 'Fantasy World Maker'), h('span', { class: 'proj', title: st.path ?? '' }, name + (st.dirty ? ' •' : ''))),
-    h('div', { class: 'group' },
-      btn('New', onNew, { disabled: busy }), btn('Open…', onOpen, { disabled: busy }), btn('Save', onSave, { title: 'Ctrl+S' }), btn('Save as…', () => onSave(true)), btn('Export…', onExport, { disabled: busy })),
-    h('div', { class: 'group' },
-      btn('Undo', () => undoRedo('undo'), { disabled: !st.can_undo || busy, title: 'Ctrl+Z' }),
-      btn('Redo', () => undoRedo('redo'), { disabled: !st.can_redo || busy, title: 'Ctrl+Y' })),
-    h('div', { class: 'group seg' },
-      btn('Globe', () => setView(0), { class: R.mode === 0 ? 'on' : '' }),
-      btn('Flat map', () => setView(1), { class: R.mode === 1 ? 'on' : '' })),
-    h('div', { class: 'group' }, layerSel, monthSel),
-    h('div', { class: 'group' }, ov('rivers', 'Rivers'), ov('borders', 'Borders'), ov('wind', 'Wind'), ov('motion', 'Plate motion'), ov('edits', 'Pins'),
-      ov('latitudes', 'Latitudes', 'Reference lines: the equator (solid) and 30° and 60° north and south (dashed)'),
-      h('label', { class: 'check', title: 'Relief exaggeration on the globe' }, 'Relief',
-        h('input', {
-          type: 'range', min: 0, max: 40, step: 1, value: S.exag,
-          oninput: (e: Event) => { S.exag = Number((e.target as HTMLInputElement).value); void updateReliefExag(false); },
-          onchange: (e: Event) => { S.exag = Number((e.target as HTMLInputElement).value); void updateReliefExag(true); },
-        }))),
-    h('div', { class: 'spacer' }),
-    btn(st.override_edits ? `Overrides (${st.override_edits})` : 'Overrides', onOverrides, { title: 'Override layers: every hand edit, by layer; export them to reuse in another world' }),
-    btn('Edit map', () => {
-      S.editor = !S.editor;
-      if (!S.editor && EDITOR_TOOLS.includes(S.tool)) S.tool = 'navigate';
-      renderTopbar();
-      renderToolbar();
-    }, { class: S.editor ? 'on' : '', title: 'Map editor: merge, move and rename provinces and states, paint trade goods' }),
-    stageButtons(st),
-    btn(S.update?.update_available ? `v${S.update.latest!.version} available` : S.version ? `v${S.version}` : 'About', onAbout,
-      { class: S.update?.update_available ? 'update' : 'ghost', title: 'Version and updates' }),
-  );
+  renderHeader();
+  renderViewbar();
 }
 
-/** "Next stage" (the first stage not fully generated), one button per stage, and "Generate all". */
-function stageButtons(st: Status): HTMLElement {
+const worldName = (st: Status) => (st.path ? st.path.split(/[\\/]/).filter(Boolean).pop()! : 'Untitled world');
+
+/** The application header: the world and its file actions, search, editors, and what to generate next. */
+function renderHeader() {
+  const st = S.status!;
+  const busy = isBusy();
+  const bar = $('#topbar');
+  document.title = `${worldName(st)}${st.dirty ? ' •' : ''} – Fantasy World Maker`;
+  keepFocus(bar, () => {
+    bar.innerHTML = '';
+    const worldMenu = () => togglePopover('world', menu([
+      { label: 'New world', icon: 'newfile', disabled: isBusy(), run: onNew },
+      { label: 'Open…', icon: 'folder', key: 'Ctrl O', disabled: isBusy(), run: onOpen },
+      '-',
+      { label: 'Save', icon: 'save', key: 'Ctrl S', run: () => onSave() },
+      { label: 'Save as…', key: 'Ctrl ⇧ S', run: () => onSave(true) },
+      '-',
+      { label: 'Export map package…', icon: 'export', note: 'PNG layers and tables for games', disabled: isBusy(), run: onExport },
+    ]));
+    const pop = (key: string, label: Child[], onclick: () => void, attrs: Record<string, any> = {}) =>
+      h('button', { 'data-pop': key, 'data-f': key, 'aria-haspopup': 'true', 'aria-expanded': popoverOpen(key), onclick, ...attrs }, ...label);
+    bar.append(
+      iconButton('sidebar', S.sideHidden ? 'Show the side panel' : 'Hide the side panel', toggleSide, { 'data-f': 'side', 'aria-pressed': !S.sideHidden }, '\\'),
+      pop('world', [h('span', { class: 'logo' }), h('span', { class: 'proj' }, worldName(st)), st.dirty ? h('span', { class: 'dirty', title: 'Unsaved changes' }) : null, icon('chevron')], worldMenu, { class: 'world-btn', title: st.path ?? 'Not saved yet: New, Open, Save, Export' }),
+      iconButton('save', st.dirty ? 'Save (unsaved changes)' : 'Save', () => onSave(), { 'data-f': 'save' }, 'Ctrl+S'),
+      iconButton('undo', 'Undo', () => undoRedo('undo'), { disabled: !st.can_undo || busy, 'data-f': 'undo' }, 'Ctrl+Z'),
+      iconButton('redo', 'Redo', () => undoRedo('redo'), { disabled: !st.can_redo || busy, 'data-f': 'redo' }, 'Ctrl+Y'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'search-btn', 'data-f': 'search', 'aria-label': 'Search', title: 'Find a setting, map layer, tool, state or nation (Ctrl+K)', onclick: openPalette }, icon('search'), h('span', {}, 'Search settings, layers, places'), h('kbd', {}, 'Ctrl K')),
+      h('div', { class: 'spacer' }),
+      h('button', { class: `with-icon ${S.editor ? 'on' : ''}`, 'aria-pressed': S.editor, 'aria-label': 'Edit map', 'data-f': 'editor', title: 'Map editor: merge, move and rename provinces, states and cultures, paint trade goods', onclick: () => setEditor(!S.editor) }, icon('pen'), h('span', { class: 'lbl' }, 'Edit map')),
+      h('button', { class: 'with-icon', 'data-f': 'overrides', 'aria-label': 'Overrides', title: 'Override layers: every hand edit, by layer; export them to reuse in another world', onclick: onOverrides }, icon('layers'), h('span', { class: 'lbl' }, 'Overrides'), st.override_edits ? h('span', { class: 'count' }, String(st.override_edits)) : null),
+      generateButton(st),
+      iconButton('help', 'Shortcuts and help', openHelp, { 'data-f': 'help' }, '?'),
+      iconButton('gear', S.update?.update_available ? `Settings: version ${S.update.latest!.version} is available` : 'Settings and updates', onSettings, { class: S.update?.update_available ? 'has-dot' : '', 'data-f': 'settings' }),
+    );
+  });
+}
+
+function setEditor(on: boolean) {
+  S.editor = on;
+  if (!on && EDITOR_TOOLS.includes(S.tool)) S.tool = 'navigate';
+  renderHeader();
+  renderToolbar();
+}
+
+function toggleSide() {
+  S.sideHidden = !S.sideHidden;
+  document.body.classList.toggle('no-side', S.sideHidden);
+  renderHeader();
+}
+
+/** Run up to the end of a stage and show it. */
+async function generateStage(stage: number) {
+  if (isBusy()) return;
+  goStage(stage, STAGE_ENDS[stage - 1].step, false);
+  if (!(await run(STAGE_ENDS[stage - 1].step))) await refreshLayer();
+}
+
+/** One button for the next thing to generate; its menu has every stage and the clean-up. */
+function generateButton(st: Status): HTMLElement {
+  const busy = isBusy();
   const done = (step: string) => st.steps.find((s) => s.key === step)?.state === 'done';
   const next = STAGE_ENDS.find((s) => !done(s.step));
   const stale = st.steps.filter((s) => s.state === 'stale').length;
-  const busy = isBusy();
-  return h('div', { class: 'group' },
-    next ? h('button', { class: 'primary', disabled: busy, title: `Generate everything up to the end of Stage ${next.stage}`, onclick: () => run(next.step) }, `Next: Stage ${next.stage}`) : null,
-    ...STAGE_ENDS.map((s) => h('button', { disabled: busy, class: done(s.step) ? 'done' : '', title: `Generate up to the end of Stage ${s.stage}`, onclick: () => run(s.step) }, done(s.step) ? `Stage ${s.stage} ✓` : `Stage ${s.stage}`)),
-    h('button', { class: next ? '' : 'primary', disabled: busy, onclick: () => run(STAGE_ENDS[STAGE_ENDS.length - 1].step) }, 'Generate all'),
-    stale ? h('button', { class: 'warn', disabled: busy, title: 'Remove the results whose inputs changed since they ran (they no longer match your sketch, edits or parameters); your edits stay', onclick: () => clearResults(null, stale) }, `Clear stale (${stale})`) : null);
+  const name = (n: number) => STAGES[n - 1].name;
+  return h('div', { class: 'split' },
+    h('button', { class: next ? 'primary' : '', disabled: busy || !next, 'data-f': 'generate', title: next ? `Run every step up to the end of Stage ${next.stage}` : 'Every step matches your sketch, edits and settings', onclick: () => next && generateStage(next.stage) },
+      busy ? 'Working…' : next ? `Generate ${name(next.stage).toLowerCase()}` : 'Up to date'),
+    h('button', { class: next ? 'primary' : '', disabled: busy, 'data-pop': 'generate', 'data-f': 'generate-menu', 'aria-label': 'More ways to generate', 'aria-haspopup': 'true', 'aria-expanded': popoverOpen('generate'), onclick: () => togglePopover('generate', menu([
+      ...STAGE_ENDS.map((s): MenuItem => ({ label: `Up to Stage ${s.stage}: ${name(s.stage)}`, icon: done(s.step) ? 'check' : undefined, note: done(s.step) ? 'Up to date' : undefined, run: () => generateStage(s.stage) })),
+      '-',
+      { label: 'Generate everything', icon: 'play', run: () => generateStage(4) },
+      { label: stale ? `Clear ${stale} stale result${stale > 1 ? 's' : ''}…` : 'No stale results', icon: 'trash', note: stale ? 'Results whose inputs changed; your edits stay' : undefined, disabled: !stale, run: () => clearResults(null, stale) },
+    ]), 'right') }, icon('chevron')));
+}
+
+const OVERLAYS: [keyof typeof S.overlays, string, string][] = [
+  ['rivers', 'Rivers', 'Width follows the size of the river'],
+  ['borders', 'Borders', 'State borders over any layer'],
+  ['wind', 'Wind', 'Arrows for the chosen month'],
+  ['motion', 'Plate motion', 'Direction and speed of the plates'],
+  ['edits', 'Pins', 'Your pins, seeds and arrows'],
+  ['latitudes', 'Latitudes', 'The equator, and 30° and 60° north and south'],
+];
+
+/** State of the step a layer comes from. */
+function layerState(id: LayerId): StepStatus['state'] {
+  const title = stepOfLayer(id);
+  return S.status?.steps[STEPS.findIndex((s) => s.title === title)]?.state ?? 'empty';
+}
+
+/** Map controls (top right): the layer, globe or flat, what is drawn over it, and the month. */
+function renderViewbar() {
+  const box = $('#viewbar');
+  const def = LAYERS.find((l) => l.id === S.layer)!;
+  keepFocus(box, () => {
+    box.innerHTML = '';
+    const nOn = OVERLAYS.filter(([k]) => S.overlays[k]).length;
+    box.append(
+      h('button', { class: 'layer-btn', 'data-pop': 'layers', 'data-f': 'layers', 'aria-haspopup': 'true', 'aria-expanded': popoverOpen('layers'), title: 'Choose the map layer (, and . step through them)', onclick: openLayers },
+        icon('layers'), h('span', {}, h('small', {}, def.group), h('b', {}, def.label)), icon('chevron')),
+      h('div', { class: 'row' },
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'View' },
+          h('button', { class: R.mode === 0 ? 'on' : '', 'aria-pressed': R.mode === 0, 'data-f': 'globe', title: 'Globe (G)', onclick: () => setView(0) }, icon('globe'), 'Globe'),
+          h('button', { class: R.mode === 1 ? 'on' : '', 'aria-pressed': R.mode === 1, 'data-f': 'flat', title: 'Flat map (F)', onclick: () => setView(1) }, icon('map'), 'Flat')),
+        h('button', { class: 'with-icon', 'data-pop': 'overlays', 'data-f': 'overlays', 'aria-haspopup': 'true', 'aria-expanded': popoverOpen('overlays'), title: 'Rivers, borders, wind, pins and relief', onclick: openOverlays }, icon('eye'), 'Show', h('span', { class: 'count' }, String(nOn)))),
+    );
+    if (def.monthly || S.overlays.wind) {
+      const pick = (m: number | null) => { S.month = m; renderViewbar(); void refreshLayer(); refreshPlaces(); };
+      box.append(h('div', { class: 'months', role: 'group', 'aria-label': 'Month' },
+        h('button', { class: S.month === null ? 'on' : '', 'aria-pressed': S.month === null, 'data-f': 'm-year', title: 'Whole year', onclick: () => pick(null) }, 'Year'),
+        ...MONTHS.map((m, i) => h('button', { class: S.month === i ? 'on' : '', 'aria-pressed': S.month === i, 'aria-label': m, title: m, 'data-f': `m-${i}`, onclick: () => pick(i) }, m[0]))));
+    }
+  });
+}
+
+function openLayers() {
+  const groups = [...new Set(LAYERS.map((l) => l.group))];
+  togglePopover('layers', h('div', { class: 'layer-pop' }, ...groups.map((g) => h('section', {}, h('h3', {}, g), ...LAYERS.filter((l) => l.group === g).map((l) => {
+    const state = layerState(l.id);
+    return h('button', { class: `${l.id === S.layer ? 'on' : ''} ${state}`, 'aria-current': l.id === S.layer ? 'true' : null, 'data-autofocus': l.id === S.layer, title: state === 'empty' ? `Not generated yet: run “${stepOfLayer(l.id)}”` : state === 'stale' ? 'Its inputs changed since it ran' : '', onclick: () => { closePopover(true); setLayer(l.id); } }, l.label);
+  })))), 'right');
+}
+
+function openOverlays() {
+  const box = h('div', { class: 'overlay-pop' });
+  for (const [key, label, note] of OVERLAYS) {
+    box.append(h('label', { class: 'switch' }, h('span', {}, label, h('small', {}, note)), h('input', { type: 'checkbox', role: 'switch', checked: S.overlays[key], onchange: (e: Event) => {
+      S.overlays[key] = (e.target as HTMLInputElement).checked;
+      if (key === 'latitudes') try { localStorage.setItem('fwm.latitudes', S.overlays.latitudes ? '1' : '0'); } catch { /* ignore */ }
+      renderViewbar();
+      void refreshOverlays();
+    } })));
+  }
+  const out = h('b', {}, S.exag ? `×${S.exag}` : 'off');
+  const slide = (done: boolean) => (e: Event) => {
+    S.exag = Number((e.target as HTMLInputElement).value);
+    out.textContent = S.exag ? `×${S.exag}` : 'off';
+    void updateReliefExag(done);
+  };
+  box.append(h('label', { class: 'relief' }, h('span', {}, 'Raised relief', h('small', {}, 'Exaggerates mountains on the globe')), out,
+    h('input', { type: 'range', min: 0, max: 40, step: 1, value: S.exag, oninput: slide(false), onchange: slide(true) })));
+  togglePopover('overlays', box, 'right');
 }
 
 /** Remove results from a step on (or every stale result); edits stay, the next run rebuilds them. */
 async function clearResults(from: string | null, count: number) {
   if (isBusy()) return;
-  const what = from ? `the results of "${STEPS.find((s) => s.key === from)?.title}" and every later step (${count})` : `${count} stale result${count > 1 ? 's' : ''} (steps whose inputs changed since they ran)`;
-  if (!confirm(`Remove ${what}? Your sketch, edits and parameters stay; run again to rebuild.`)) return;
+  const what = from ? `The results of “${stepTitle(from)}” and every later step (${count}) are removed.` : `${count} result${count > 1 ? 's' : ''} whose inputs changed since they ran ${count > 1 ? 'are' : 'is'} removed.`;
+  if (!(await askConfirm(from ? 'Clear results from here?' : 'Clear stale results?', `${what} Your sketch, edits and settings stay; run again to rebuild.`, 'Clear results')) || isBusy()) return;
   S.busy = true;
   try {
     const st = await api.json<Status & { cleared: number }>('clear_results', from ? { from } : {});
@@ -966,13 +1052,205 @@ function undoTarget(st: Status): string | undefined {
 function setView(m: 0 | 1) {
   R.mode = m;
   R.requestDraw();
-  renderTopbar();
+  renderViewbar();
+}
+
+function zoomBy(k: number) {
+  if (R.mode === 0) R.dist = Math.max(1.08, Math.min(8, 1 + (R.dist - 1) * k));
+  else R.zoom = Math.max(0.5, Math.min(60, R.zoom / k));
+  R.requestDraw();
+}
+
+const HOME = { dist: 0, zoom: 1 };
+function resetView() {
+  R.dist = HOME.dist;
+  R.zoom = HOME.zoom;
+  R.pitch = R.cx = R.cy = 0;
+  R.requestDraw();
 }
 
 function setLayer(id: LayerId) {
   S.layer = id;
   renderTopbar();
-  refreshLayer();
+  void refreshLayer();
+}
+
+/** Open a stage in the side panel, with one of its steps (or the one last open there). */
+function goStage(stage: number, step?: string, refresh = true) {
+  const def = STAGES[stage - 1];
+  S.stage = stage;
+  const single = def.to - def.from === 1;
+  const key = step ?? (single ? STEPS[def.from].key : S.lastStep[stage] ?? STEPS[def.from].key);
+  if (single) SIM.view = S.status?.live?.stage === key ? 'live' : 'setup';
+  openStep(key, refresh);
+}
+
+/** Open a step card (empty: none), its map layer and its tools. */
+function openStep(key: string, refresh = true) {
+  S.openStep = key;
+  S.lastStep[S.stage] = key;
+  const ui = STEPS.find((s) => s.key === key);
+  if (ui?.layer) {
+    S.layer = ui.layer;
+    if (key === 'hydrology') S.overlays.rivers = true;
+  }
+  if (!S.editor && S.tool !== 'navigate' && !ui?.tools.includes(S.tool)) S.tool = 'navigate';
+  renderSteps();
+  renderToolbar();
+  renderSim();
+  renderTopbar();
+  if (ui?.layer && refresh) void refreshLayer();
+}
+
+// ------------------------------------------------------------------ search (Ctrl+K)
+
+type Found = { group: string; label: string; note?: string; /** More text to match, not shown. */ also?: string; icon: string; run: () => void };
+
+function openPalette() {
+  if (dialogOpen()) return;
+  closePopover();
+  const go = (stage: number, step: string) => { if (S.sideHidden) toggleSide(); goStage(stage, step); };
+  const stageOf = (i: number) => STAGES.find((s) => i >= s.from && i < s.to)!.stage;
+  const all: Found[] = [
+    { group: 'Do', label: 'Generate everything', icon: 'play', run: () => void generateStage(4) },
+    { group: 'Do', label: 'Save', icon: 'save', run: () => void onSave() },
+    { group: 'Do', label: 'Open a world', icon: 'folder', run: () => void onOpen() },
+    { group: 'Do', label: 'New world', icon: 'newfile', run: () => void onNew() },
+    { group: 'Do', label: 'Export map package', icon: 'export', run: onExport },
+    { group: 'Do', label: 'Override layers', icon: 'layers', run: () => void onOverrides() },
+    { group: 'Do', label: 'Edit map', note: 'Merge, move, rename', icon: 'pen', run: () => setEditor(true) },
+    { group: 'Do', label: 'Settings, theme and updates', icon: 'gear', run: onSettings },
+    { group: 'Do', label: 'Keyboard shortcuts', icon: 'help', run: openHelp },
+    ...LAYERS.map((l): Found => ({ group: 'Map layer', label: l.label, note: layerState(l.id) === 'empty' ? 'not generated yet' : l.group, icon: 'layers', run: () => setLayer(l.id) })),
+    ...STEPS.map((s, i): Found => ({ group: 'Step', label: s.title, note: `Stage ${stageOf(i)}`, icon: 'step', run: () => go(stageOf(i), s.key) })),
+    ...STEPS.flatMap((s, i) => s.params.map((p): Found => ({ group: 'Setting', label: p.label, note: s.title, also: `${p.key.replace(/_/g, ' ')} ${p.hint ?? ''}`, icon: 'gear', run: () => {
+      const sec = SECTIONS[s.key]?.find(([, keys]) => keys.includes(p.key))?.[0];
+      if (sec) S.sections.set(`${s.key}/${sec}`, true);
+      go(stageOf(i), s.key);
+      if (S.stage > 2) { SIM.view = 'setup'; renderSteps(); renderSim(); }
+      const row = document.querySelector(`#steps [data-param="${p.group}.${p.key}"]`) as HTMLElement | null;
+      row?.scrollIntoView({ block: 'center' });
+      row?.classList.add('flash');
+      (row?.querySelector('input, select') as HTMLElement | null)?.focus({ preventScroll: true });
+    } }))),
+    ...STEPS.flatMap((s, i) => s.tools.map((id): Found => {
+      const t = TOOLS.find((x) => x.id === id)!;
+      return { group: 'Tool', label: t.label, note: s.title, icon: TOOL_ICONS[id], run: () => { S.editor = false; go(stageOf(i), s.key); setTool(id); } };
+    })),
+  ];
+  const input = h('input', { type: 'text', placeholder: 'Find a setting, layer, tool, state or nation', 'aria-label': 'Search', autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'found' }) as HTMLInputElement;
+  const list = h('div', { class: 'found', id: 'found', role: 'listbox' });
+  let hits: Found[] = [];
+  let at = 0;
+  const pick = (i: number) => { const f = hits[i]; if (!f) return; d.close(); f.run(); };
+  const mark = () => [...list.querySelectorAll('[role=option]')].forEach((el, i) => {
+    el.setAttribute('aria-selected', String(i === at));
+    if (i === at) { el.scrollIntoView({ block: 'nearest' }); input.setAttribute('aria-activedescendant', el.id); }
+  });
+  const search = () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const score = (f: Found) => {
+      const l = f.label.toLowerCase(), rest = `${f.note ?? ''} ${f.group} ${f.also ?? ''}`.toLowerCase();
+      let sum = 0;
+      for (const w of words) {
+        if (l.startsWith(w)) sum += 4;
+        else if (l.includes(` ${w}`)) sum += 3;
+        else if (l.includes(w)) sum += 2;
+        else if (rest.includes(w)) sum += 1;
+        else return 0;
+      }
+      return sum;
+    };
+    hits = words.length ? all.map((f) => [score(f), f] as const).filter(([s]) => s > 0).sort((a, b) => b[0] - a[0]).slice(0, 40).map(([, f]) => f) : all.filter((f) => f.group === 'Do');
+    at = 0;
+    list.innerHTML = '';
+    hits.forEach((f, i) => list.append(h('div', { role: 'option', id: `found-${i}`, onclick: () => pick(i), onpointermove: () => { if (at !== i) { at = i; mark(); } } }, icon(f.icon), h('span', {}, f.label, f.note ? h('small', {}, f.note) : null), h('em', {}, f.group))));
+    if (!hits.length) list.append(h('p', { class: 'muted' }, `Nothing matches “${input.value}”.`));
+    mark();
+  };
+  input.addEventListener('input', search);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (hits.length) at = (at + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length; mark(); }
+    if (e.key === 'Enter') { e.preventDefault(); pick(at); }
+  });
+  const d = openDialog('Search', [input, list], { class: 'palette' });
+  input.focus();
+  search();
+  // Places come from the political tables once Stage 2 has run.
+  void political().then((P) => {
+    if (!P || !d.el.isConnected) return;
+    const see = (lat: number, lon: number, layer: LayerId) => { setLayer(layer); R.lookAt(fromLatLon((lat * Math.PI) / 180, (lon * Math.PI) / 180)); void inspectAt(lat, lon); };
+    for (const s of P.states) if (s.capital) all.push({ group: 'State', label: s.name, note: P.byRegion.get(s.region)?.name, icon: 'pin', run: () => see(s.capital[0], s.capital[1], 'states') });
+    for (const n of P.nations) {
+      const c = n.ended === null ? P.byProv.get(n.capital)?.center : null;
+      if (c) all.push({ group: 'Nation', label: n.name, note: n.government, icon: 'flag', run: () => see(c[0], c[1], 'nations') });
+    }
+    if (input.value) search();
+  });
+}
+
+function openHelp() {
+  if (dialogOpen()) return;
+  const keys = (rows: [string, string][]) => h('dl', { class: 'keys-list' }, ...rows.flatMap(([k, t]) => [h('dt', {}, ...k.split(' ').map((x) => h('kbd', {}, x))), h('dd', {}, t)]));
+  openDialog('Shortcuts and help', [
+    h('p', {}, 'Work through the four stages on the left: planet, states, cultures, nations. Each step has settings, tools on the map and results. Change something early and the later steps turn stale; generate again to bring them up to date. Your edits always stay.'),
+    h('div', { class: 'two' },
+      h('section', {}, h('h3', {}, 'Map'), keys([['drag', 'Rotate the globe or pan the map'], ['wheel', 'Zoom (also + and −)'], ['click', 'Pin the details of a place'], ['right-drag', 'Move the map while a tool is active'], ['G F', 'Globe, flat map'], [', .', 'Previous, next map layer'], ['0', 'Reset the view']])),
+      h('section', {}, h('h3', {}, 'Editing'), keys([['V Esc', 'Back to Navigate'], ['[ ]', 'Smaller, larger brush'], ['Ctrl Z', 'Undo'], ['Ctrl Y', 'Redo'], ['A–Z', 'Tools: the letter beside each one']]),
+        h('h3', {}, 'Application'), keys([['Ctrl K', 'Search settings, layers, tools and places'], ['Ctrl S', 'Save'], ['Ctrl O', 'Open a world'], ['\\', 'Show or hide the side panel'], ['?', 'This help']]))),
+  ], { wide: true });
+}
+
+// ------------------------------------------------------------------ place details
+
+/** The pinned place: its cell, position and last answer from the engine. */
+let pinned: { lat: number; lon: number; data: any } | null = null;
+
+async function inspectAt(lat: number, lon: number) {
+  pinned = { lat, lon, data: null };
+  await refreshInspector();
+}
+
+/** Ask again for the pinned place (after a run, an edit or a change of month). */
+async function refreshInspector() {
+  const pin = pinned;
+  if (!pin || !S.grid) { renderInspector(); return; }
+  if (isBusy()) return;
+  try {
+    const d = await api.json('probe', { cell: S.grid.nearest(fromLatLon((pin.lat * Math.PI) / 180, (pin.lon * Math.PI) / 180)), month: S.month });
+    if (d.state !== undefined) await political();
+    if (pin !== pinned) return;
+    pin.data = d;
+  } catch { /* keep the last answer */ }
+  renderInspector();
+}
+
+function renderInspector() {
+  const box = $('#inspector');
+  box.innerHTML = '';
+  const d = pinned?.data;
+  if (!pinned || !d) {
+    R.setOverlay('picked', null, null);
+    return;
+  }
+  const L = new Lines();
+  const p = fromLatLon((pinned.lat * Math.PI) / 180, (pinned.lon * Math.PI) / 180);
+  const [e, n] = eastNorth(p);
+  for (const [r, col] of [[0.016, [0, 0, 0, 0.8]], [0.0145, [1, 1, 1, 1]]] as [number, [number, number, number, number]][]) {
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * 2 * Math.PI, b = ((k + 1) / 24) * 2 * Math.PI;
+      L.seg(offset(p, e, n, Math.cos(a) * r, Math.sin(a) * r), offset(p, e, n, Math.cos(b) * r, Math.sin(b) * r), col, 0.006);
+    }
+  }
+  R.setOverlay('picked', ...L.sets());
+  const parts = describe(d);
+  const prov = S.political?.byProv.get(d.province);
+  const title = prov?.name ?? (d.terrain >= 0 ? TERRAIN[d.terrain]?.[0] : undefined) ?? 'Place';
+  box.append(h('header', {}, h('div', {}, h('b', {}, title), h('small', {}, parts[0]?.[1] ?? '')), iconButton('close', 'Close the details', () => { pinned = null; renderInspector(); })),
+    h('dl', {}, ...INFO_TAGS.flatMap(([id, label]) => {
+      const v = parts.filter(([t]) => t === id).map((x) => x[1]);
+      return v.length ? [h('dt', {}, label), h('dd', {}, ...v.map((x) => h('div', {}, x)))] : [];
+    })));
 }
 
 function resetSimState() {
@@ -988,7 +1266,7 @@ function resetSimState() {
 
 async function onNew() {
   if (isBusy()) return;
-  if (S.status?.dirty && !confirm('Discard unsaved changes and start a new world?')) return;
+  if (S.status?.dirty && !(await askConfirm('Start a new world?', `“${worldName(S.status)}” has unsaved changes, and they will be lost.`, 'Discard and start new')) || isBusy()) return;
   S.busy = true;
   renderTopbar();
   try {
@@ -998,6 +1276,7 @@ async function onNew() {
     invalidate();
     S.grid = null;
     S.busy = false;
+    goStage(1, 'sketch', false);
     await refreshStatus(st);
     await run('sketch');
   } catch (e) {
@@ -1009,7 +1288,8 @@ async function onNew() {
 
 async function onOpen() {
   if (isBusy()) return;
-  const path = await api.pickFolder('Open world project folder', false);
+  if (S.status?.dirty && !(await askConfirm('Open another world?', `“${worldName(S.status)}” has unsaved changes, and they will be lost.`, 'Discard and open'))) return;
+  const path = await api.pickFolder('Open a world', false);
   if (!path || isBusy()) return;
   S.busy = true;
   renderTopbar();
@@ -1032,7 +1312,7 @@ async function onOpen() {
 async function onSave(as = false) {
   let path: string | null = null;
   if (as || !S.status!.path) {
-    path = await api.pickFolder('Save world project as folder', true);
+    path = await api.pickFolder('Save the world as a folder', true);
     if (!path) return;
   }
   try {
@@ -1058,9 +1338,7 @@ function onExport() {
     } }));
   const dirInput = h('input', { type: 'text', value: st.path ? `${st.path}${st.path.includes('\\') ? '\\' : '/'}export` : '', placeholder: 'Export folder' }) as HTMLInputElement;
   const result = h('div', { class: 'result' });
-  const dlg = h('div', { class: 'modal-back' },
-    h('div', { class: 'modal' },
-      h('h2', {}, 'Export map package'),
+  const dlg = openDialog('Export map package', [
       h('p', { class: 'muted' }, 'Equirectangular PNG layers following CK3 / Victoria 3 conventions: heightmap, terrain, rivers, biomes and climate, plus provinces.png, definition.csv and the state, region and strait tables. Detail noise is added at this step only.'),
       h('div', { class: 'form' },
         num('width', 'Width (px)'), num('height', 'Height (px)'), num('lat_min', 'South edge (°)', 0.5), num('lat_max', 'North edge (°)', 0.5),
@@ -1071,7 +1349,7 @@ function onExport() {
       ),
       result,
       h('div', { class: 'actions' },
-        h('button', { onclick: () => dlg.remove() }, 'Close'),
+        h('button', { onclick: () => dlg.close() }, 'Close'),
         h('button', { class: 'primary', onclick: async (e: Event) => {
           if (isBusy()) return;
           const b = e.target as HTMLButtonElement;
@@ -1100,9 +1378,7 @@ function onExport() {
           b.disabled = false;
         } }, 'Export'),
       ),
-    ),
-  );
-  document.body.append(dlg);
+  ]);
 }
 
 // ------------------------------------------------------------------ override layers
@@ -1112,9 +1388,8 @@ function stepTitle(key: string): string {
 }
 
 async function onOverrides() {
-  const box = h('div', { class: 'modal wide' });
-  const dlg = h('div', { class: 'modal-back', onclick: (e: Event) => { if (e.target === dlg) dlg.remove(); } }, box);
-  document.body.append(dlg);
+  const dlg = openDialog('Override layers', [], { wide: true });
+  const box = dlg.body;
   let replace = false;
   const render = async () => {
     let r: any;
@@ -1122,7 +1397,7 @@ async function onOverrides() {
       r = await api.json('overrides');
     } catch (e) {
       toast(String(e), true);
-      dlg.remove();
+      dlg.close();
       return;
     }
     const sel = new Set<string>(r.layers.filter((l: any) => l.edits > 0).map((l: any) => l.layer));
@@ -1135,14 +1410,13 @@ async function onOverrides() {
     for (const u of r.unapplied) byLayer.set(u.layer, [...(byLayer.get(u.layer) ?? []), u]);
     box.innerHTML = '';
     box.append(
-      h('h2', {}, 'Override layers'),
       h('p', { class: 'muted' }, 'Every hand edit lives here, apart from the generated map, and is replayed whenever a stage runs again, so regenerating never wipes it. Edits are stored by latitude and longitude: they survive a new seed or grid size, and can be exported to start another world from them.'),
       h('table', { class: 'ovr' },
         h('tr', {}, h('th', { title: 'Include in export' }, 'Export'), h('th', {}, 'Layer'), h('th', { class: 'num' }, 'Edits'), h('th', {}, 'Feeds step'), h('th', {}, '')),
         ...r.layers.map((l: any) => h('tr', { class: l.edits ? '' : 'muted' },
           h('td', {}, h('input', { type: 'checkbox', checked: sel.has(l.layer), disabled: !l.edits, onchange: (e: Event) => ((e.target as HTMLInputElement).checked ? sel.add(l.layer) : sel.delete(l.layer)) })),
           h('td', {}, l.title), h('td', { class: 'num' }, String(l.edits)), h('td', {}, stepTitle(l.step)),
-          h('td', {}, h('button', { disabled: !l.edits, onclick: () => { if (confirm(`Clear all ${l.edits} edits of “${l.title}”? (Undo brings them back.)`)) void after('clear_layer', { layer: l.layer }); } }, 'Clear'))))),
+          h('td', {}, h('button', { disabled: !l.edits, onclick: async () => { if (await askConfirm(`Clear “${l.title}”?`, `${l.edits} edit${l.edits === 1 ? ' is' : 's are'} removed. Undo brings them back.`, 'Clear edits')) void after('clear_layer', { layer: l.layer }); } }, 'Clear'))))),
       r.unapplied.length
         ? h('div', { class: 'unapplied' },
           h('b', {}, `${r.unapplied.length} edit${r.unapplied.length > 1 ? 's' : ''} no longer appl${r.unapplied.length > 1 ? 'y' : 'ies'}`),
@@ -1160,7 +1434,7 @@ async function onOverrides() {
         h('label', { class: 'check', title: 'Imported layers replace the edits of the same layers instead of adding to them' },
           h('input', { type: 'checkbox', checked: replace, onchange: (e: Event) => (replace = (e.target as HTMLInputElement).checked) }), 'Replace on import'),
         h('span', { class: 'spacer' }),
-        h('button', { onclick: () => dlg.remove() }, 'Close')),
+        h('button', { onclick: () => dlg.close() }, 'Close')),
     );
   };
   await render();
@@ -1242,7 +1516,7 @@ function showUpdateBanner(c: UpdateCheck) {
       saveUpdatePrefs({ ...updatePrefs(), skip: rel.version });
       bar.remove();
     } }, 'Skip this version'),
-    h('button', { class: 'ghost', title: 'Remind me next time', onclick: () => bar.remove() }, '×'));
+    iconButton('close', 'Remind me next time', () => bar.remove()));
   $('#topbar').after(bar);
 }
 
@@ -1265,33 +1539,20 @@ async function installUpdate(c: UpdateCheck) {
     await openRelease(rel.url);
     return;
   }
-  if (S.status?.dirty && !confirm(`The app closes to install ${rel.version}, and unsaved changes to this world will be lost.\n\nChoose Cancel to save first.`)) return;
-  const prog = $('#progress');
-  let stopped = false;
-  const poll = setInterval(async () => {
-    if (stopped) return;
-    try {
-      const p = await api.json('progress');
-      if (stopped) return;
-      if (p.running && p.task === 'update') {
-        prog.innerHTML = '';
-        prog.append(h('span', {}, `Update: ${p.msg}`), h('progress', { max: 1, value: p.frac }));
-      }
-    } catch { /* ignore */ }
-  }, 200);
+  if (S.status?.dirty && !(await askConfirm(`Install ${rel.version} now?`, 'The app closes to install it, and unsaved changes to this world will be lost. Cancel to save first.', 'Install without saving'))) return;
+  const stop = pollProgress();
   try {
     await api.json('update_install', { include_prereleases: c.include_prereleases });
     toast(`Installing ${rel.version}: the app closes and the installer opens. Your worlds are kept.`);
   } catch (e) {
     toast(`Update failed: ${e}`, true);
   } finally {
-    stopped = true;
-    clearInterval(poll);
-    prog.textContent = '';
+    stop();
   }
 }
 
-function onAbout() {
+function onSettings() {
+  if (dialogOpen()) return;
   const p = updatePrefs();
   const result = h('div', { class: 'result' });
   const show = (c: UpdateCheck) => {
@@ -1322,17 +1583,20 @@ function onAbout() {
     }
   };
   const isBeta = /-/.test(S.version);
-  const dlg = h('div', { class: 'modal-back', onclick: (e: Event) => { if (e.target === dlg) dlg.remove(); } },
-    h('div', { class: 'modal' },
-      h('h2', {}, 'Fantasy World Maker'),
-      h('p', {}, `Version ${S.version || 'unknown'}`, h('span', { class: 'muted' }, ' · releases come from GitHub (Carboxylate652/FantasyWorldBuilder)')),
-      h('div', { class: 'form' },
-        h('label', {}, h('span', {}, 'Check for updates at startup'), h('input', { type: 'checkbox', checked: p.auto, onchange: (e: Event) => saveUpdatePrefs({ ...updatePrefs(), auto: (e.target as HTMLInputElement).checked }) })),
-        h('label', { title: 'Default: on while you run a beta' }, h('span', {}, 'Include betas'),
-          h('input', { type: 'checkbox', checked: p.betas ?? isBeta, onchange: (e: Event) => { saveUpdatePrefs({ ...updatePrefs(), betas: (e.target as HTMLInputElement).checked }); void check(); } }))),
-      result,
-      h('div', { class: 'actions' }, h('button', { onclick: () => dlg.remove() }, 'Close'), h('button', { class: 'primary', onclick: check }, 'Check now'))));
-  document.body.append(dlg);
+  const dlg = openDialog('Settings', [
+    h('h3', {}, 'Appearance'),
+    h('label', { class: 'field' }, h('span', {}, 'Theme'), h('select', { onchange: (e: Event) => {
+      try { localStorage.setItem('fwm.theme', (e.target as HTMLSelectElement).value); } catch { /* private mode: lasts for this session only */ }
+      applyTheme();
+    } }, ...([['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as the system']] as const).map(([v, l]) => h('option', { value: v, selected: theme() === v }, l)))),
+    h('h3', {}, 'Version and updates'),
+    h('p', {}, `Fantasy World Maker ${S.version || '(unknown version)'}`, h('small', { class: 'muted block' }, 'Releases come from GitHub (Carboxylate652/FantasyWorldBuilder).')),
+    h('label', { class: 'switch' }, h('span', {}, 'Check for updates at startup'), h('input', { type: 'checkbox', role: 'switch', checked: p.auto, onchange: (e: Event) => saveUpdatePrefs({ ...updatePrefs(), auto: (e.target as HTMLInputElement).checked }) })),
+    h('label', { class: 'switch' }, h('span', {}, 'Include betas', h('small', {}, 'On by default while you run a beta')),
+      h('input', { type: 'checkbox', role: 'switch', checked: p.betas ?? isBeta, onchange: (e: Event) => { saveUpdatePrefs({ ...updatePrefs(), betas: (e.target as HTMLInputElement).checked }); void check(); } })),
+    result,
+    h('div', { class: 'actions' }, h('button', { onclick: check }, 'Check for updates'), h('button', { class: 'primary', onclick: () => dlg.close() }, 'Done')),
+  ]);
   if (S.update) show(S.update);
 }
 
@@ -1346,6 +1610,8 @@ const SIM = {
   /** Summary of the live run (sim_* replies). */
   state: null as any | null,
   tab: 'world' as 'world' | 'steer' | 'guide',
+  /** Side panel of Stages 3 and 4: settings and results, or the live run. */
+  view: 'setup' as 'setup' | 'live',
   playing: false,
   busy: false,
   actions: new Map<string, any[]>(),
@@ -1387,25 +1653,29 @@ function saveGuidePrefs() {
   } catch { /* ignore */ }
 }
 
-/** Show progress messages while a long command runs. */
+/** Show what the engine is doing over the map, and mark the running step, until the returned function is called. */
 function pollProgress(): () => void {
   const prog = $('#progress');
   let stopped = false;
+  const bar = h('progress', { max: 1 }) as HTMLProgressElement;
+  const name = h('b', {}), what = h('span', {}), pct = h('em', {});
   const t = setInterval(async () => {
     if (stopped) return;
     try {
       const p = await api.json('progress');
-      if (stopped) return;
-      if (p.running) {
-        prog.innerHTML = '';
-        prog.append(h('span', {}, p.msg || p.step || '…'), h('progress', { max: 1, value: p.frac || 0 }));
-      }
+      if (stopped || !p.running) return;
+      const i = STEPS.findIndex((s) => s.key === p.step);
+      name.textContent = p.task === 'update' ? 'Update' : p.task === 'export' ? 'Export' : i >= 0 ? STEPS[i].title : 'Working';
+      what.textContent = p.msg || '';
+      if (p.frac > 0) { bar.value = p.frac; pct.textContent = `${Math.round(p.frac * 100)}%`; } else { bar.removeAttribute('value'); pct.textContent = ''; }
+      if (!prog.firstChild) prog.append(h('div', {}, name, what, pct), bar);
+      document.querySelectorAll('#steps .card').forEach((c) => c.classList.toggle('running', p.task === 'run' && (c as HTMLElement).dataset.step === p.step));
     } catch { /* ignore */ }
-  }, 200);
+  }, 150);
   return () => {
     stopped = true;
     clearInterval(t);
-    prog.textContent = '';
+    prog.innerHTML = '';
   };
 }
 
@@ -1418,8 +1688,10 @@ async function applySim(r: any) {
   SIM.cultures = new Map((sim?.cultures ?? []).map((c: any) => [c.id, c]));
   invalidate();
   renderTopbar();
+  renderSteps();
   renderSim();
   await refreshLayer();
+  refreshPlaces();
 }
 
 async function simCall(cmd: string, args: any = {}): Promise<any | null> {
@@ -1443,7 +1715,9 @@ async function simCall(cmd: string, args: any = {}): Promise<any | null> {
     stop();
     SIM.busy = false;
     renderTopbar();
+    renderSteps();
     renderSim();
+    refreshPlaces();
   }
 }
 
@@ -1468,11 +1742,14 @@ function fmtStep(m: number): string {
 async function simStart(stage: string) {
   if (isBusy()) return;
   guideGen++;
-  S.layer = stage === 'cultures' ? 'cultures' : 'nations';
+  SIM.view = 'live';
+  goStage(stage === 'cultures' ? 3 : 4, stage, false);
+  SIM.view = 'live';
   SIM.guide.log = [];
   SIM.guide.tokens = [0, 0];
   await simCall('sim_start', { stage });
   renderSteps();
+  renderSim();
 }
 
 async function simPlay() {
@@ -1500,6 +1777,7 @@ async function simCommit() {
     SIM.state = null;
     SIM.nations.clear();
     SIM.cultures.clear();
+    SIM.view = 'setup';
     invalidate();
     await refreshStatus(st);
     toast(`Kept the ${st.committed === 'nations' ? 'Stage 4' : 'Stage 3'} run${st.replayed ? ' (re-run, since its inputs changed)' : ''}. Its directives are saved with the world.`);
@@ -1509,13 +1787,16 @@ async function simCommit() {
     stop();
     SIM.busy = false;
     renderTopbar();
+    renderSteps();
     renderSim();
+    refreshPlaces();
   }
 }
 
 async function simCancel() {
   if (S.busy || SIM.busy) return;
-  if (!confirm('Stop the live run? Its directives stay in the world (Overrides panel); the step keeps its previous result.')) return;
+  if (!(await askConfirm('Stop the live run?', 'The step keeps its previous result. The directives given so far stay with the world, in the override layers.', 'Stop the run'))) return;
+  if (S.busy || SIM.busy) return;
   guideGen++;
   SIM.playing = false;
   SIM.guide.running = false;
@@ -1527,6 +1808,7 @@ async function simCancel() {
     SIM.state = null;
     SIM.nations.clear();
     SIM.cultures.clear();
+    SIM.view = 'setup';
     invalidate();
     SIM.busy = false;
     await refreshStatus(st);
@@ -1647,430 +1929,564 @@ async function cityPinGesture(tool: ToolId, start: Vec3, end: Vec3, moved: boole
   }
   if (!onLand(moved ? end : start)) return toast('City pins go on land.', true);
   const value = S.toolValue['city_pin'] ?? 0.8;
-  const label = window.prompt('What makes this city rise or fall? (optional)', value >= 0 ? 'boom town' : 'abandoned city');
+  const label = await askText('New city pin', { label: 'What makes this city rise or fall?', value: value >= 0 ? 'boom town' : 'abandoned city', hint: 'Shown in the chronicle. You can leave it empty.' }, 'Place pin');
   if (label === null) return;
   await simCall('sim_directive', { action: 'pin_add', args: { province: provAt(moved ? end : start), value, years: null, label: label.trim() || null } });
 }
 
+/** Directive arguments that name a place, nation or culture, and what a click on the map gives for them. */
+const PICKS: Record<string, string> = {
+  province: 'province', provinces: 'province', from: 'province', to: 'province', state: 'state', states: 'state', region: 'region', regions: 'region',
+  nation: 'nation', target: 'nation', culture: 'culture', culture_a: 'culture', culture_b: 'culture',
+};
+/** What a picked id is called on the map, for the line under the field. */
+function idName(kind: string, id: number): string {
+  const P = S.political;
+  const x = kind === 'province' ? P?.byProv.get(id) : kind === 'state' ? P?.byState.get(id) : kind === 'region' ? P?.byRegion.get(id)
+    : kind === 'nation' ? SIM.nations.get(id) ?? P?.byNation.get(id) : SIM.cultures.get(id) ?? P?.byCulture.get(id);
+  return x?.name ?? '';
+}
+
+function startPick(key: string, kind: string, many: boolean) {
+  S.pick = { key, kind, many };
+  $('#pickbar').replaceChildren(h('span', {}, `Click a ${kind} on the map${many ? ' (click more to add them)' : ''}`), h('button', { class: 'small', onclick: stopPick }, many ? 'Done' : 'Cancel'));
+  renderToolbar();
+}
+
+function stopPick() {
+  S.pick = null;
+  $('#pickbar').replaceChildren();
+  renderToolbar();
+}
+
+/** Fill the waiting directive field from the clicked cell. */
+async function pickAt(p: Vec3) {
+  const pick = S.pick;
+  if (!pick || !S.grid) return;
+  let d: any;
+  try {
+    d = await api.json('probe', { cell: S.grid.nearest(p), month: null });
+    await political();
+  } catch (e) { return toast(String(e), true); }
+  if (pick !== S.pick) return;
+  const id = pick.kind === 'province' ? d.province : pick.kind === 'state' ? d.state : pick.kind === 'region' ? S.political?.byState.get(d.state)?.region : pick.kind === 'nation' ? d.owner : d.culture;
+  if (!id) return toast(`There is no ${pick.kind} here.`, true);
+  if (pick.many) {
+    const ids = (SIM.form[pick.key] ?? '').split(/[\s,;]+/).filter(Boolean);
+    if (!ids.includes(String(id))) ids.push(String(id));
+    SIM.form[pick.key] = ids.join(', ');
+  } else {
+    SIM.form[pick.key] = String(id);
+    stopPick();
+  }
+  renderSim();
+}
+
+/** Arguments of a directive as readable text. */
+function argText(args: any): string {
+  return Object.entries(args ?? {}).filter(([, v]) => v !== null && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => {
+      const names = PICKS[k] ? (Array.isArray(v) ? v : [v]).map((x) => idName(PICKS[k], Number(x)) || `#${x}`).join(', ') : String(v).replace(/_/g, ' ');
+      return `${k.replace(/_/g, ' ')} ${names}`;
+    }).join(', ');
+}
+
+const words = (s: string) => { const t = s.replace(/_/g, ' '); return t[0].toUpperCase() + t.slice(1); };
+
+/** The live simulation, in the side panel of Stages 3 and 4. */
 function renderSim() {
   const box = document.querySelector('#simpanel') as HTMLElement | null;
   if (!box || !S.status) return;
-  const live = S.status.live;
-  const stage = live?.stage ?? (LIVE_STEPS.includes(S.openStep) ? S.openStep : null);
-  box.innerHTML = '';
-  box.className = stage ? 'show' : '';
-  if (!stage) return;
-  const stageName = stage === 'cultures' ? 'Stage 3 · Cultures' : 'Stage 4 · Nations';
-  if (!live) {
-    box.append(h('div', { class: 'sim-head' }, h('b', {}, `Step by step · ${stageName}`)),
-      h('p', { class: 'muted' }, 'Run the simulation a step at a time, watch it on the map, steer it with directives, or let an AI guide steer it toward the history you describe. Directives are saved with the world, so re-running the stage replays the same history.'),
-      h('div', { class: 'row' }, h('button', { class: 'primary', disabled: isBusy(), onclick: () => simStart(stage) }, 'Start step by step')));
+  const stage = STEPS[STAGES[S.stage - 1].from].key;
+  box.hidden = !LIVE_STEPS.includes(stage) || SIM.view !== 'live';
+  if (box.hidden) { box.innerHTML = ''; return; }
+  keepFocus(box, () => { box.innerHTML = ''; fillSim(box, stage); });
+}
+
+function fillSim(box: HTMLElement, stage: string) {
+  const live = S.status!.live;
+  const n = stage === 'cultures' ? 3 : 4;
+  if (!live || live.stage !== stage) {
+    const ready = S.status!.steps[STAGES[n - 1].from - 1]?.state === 'done';
+    box.append(h('div', { class: 'sim-start' },
+      h('h3', {}, stage === 'cultures' ? 'Watch the cultures spread' : 'Watch history unfold'),
+      h('p', { class: 'muted' }, 'Run the simulation a step at a time, watch it on the map, and steer it with directives or with an AI guide that aims for the history you describe.'),
+      h('p', { class: 'muted' }, 'Directives are saved with the world, so running the stage again replays the same history.'),
+      live ? h('p', { class: 'muted' }, 'Another live run is open. Finish or stop it first.')
+        : h('button', { class: 'primary', disabled: isBusy(), 'data-f': 'start', onclick: () => simStart(stage) }, ready ? 'Start step by step' : 'Generate earlier stages and start')));
     return;
   }
   const st = SIM.state;
-  const pos = live.unit === 'year'
-    ? `${fmtYear(live.position, live.month ?? undefined)} of ${st?.start_year ?? ''}–${live.end}${st?.era ? ' · ' + st.era + ' era' : ''}${st?.step_months ? ' · ' + fmtStep(st.step_months) : ''}`
-    : `Generation ${live.position} of ${live.end}${st ? ' · year ' + Math.round(st.year).toLocaleString() + ' · era ' + st.era : ''}`;
-  const frac = live.unit === 'year' && st ? (live.position + ((live.month ?? 1) - 1) / 12 - st.start_year) / Math.max(1, live.end - st.start_year) : live.position / Math.max(1, live.end);
+  const nations = live.unit === 'year';
+  const frac = nations && st ? (live.position + ((live.month ?? 1) - 1) / 12 - st.start_year) / Math.max(1, live.end - st.start_year) : live.position / Math.max(1, live.end);
   const busy = isBusy();
   const adv = SIM.advance[stage];
-  const advBtn = h('button', { disabled: busy || live.done, onclick: () => simStep({ years: SIM.advance[stage] }) }, `+${adv} years`);
+  const advBtn = h('button', { disabled: busy || live.done, 'data-f': 'adv', onclick: () => simStep({ years: SIM.advance[stage] }) }, `Advance ${adv}`);
   box.append(
-    h('div', { class: 'sim-head' }, h('b', {}, stageName), h('span', { class: 'muted' }, live.done ? 'finished' : 'live')),
-    h('div', {}, pos), h('progress', { class: 'sim-prog', max: 1, value: Math.min(1, Math.max(0, frac)) }),
-    h('div', { class: 'row wrap' },
-      h('button', { disabled: busy || live.done, title: live.unit === 'year' ? 'One step' : 'One generation', onclick: () => simStep({ steps: 1 }) }, 'Step'),
-      h('input', { type: 'number', class: 'years', min: 1, step: 1, value: adv, title: 'Years to advance', onchange: (e: Event) => {
+    h('div', { class: 'clock' },
+      h('b', {}, nations ? fmtYear(live.position, live.month ?? undefined) : `Generation ${live.position}`),
+      h('span', { class: 'muted' }, nations ? `to ${live.end}` : `of ${live.end}`),
+      h('small', {}, [st?.era ? `${nations ? st.era : `Era ${st.era}`}${nations ? ' era' : ''}` : '', !nations && st ? `year ${Math.round(st.year).toLocaleString()}` : '', st?.step_months ? fmtStep(st.step_months) : '', live.done ? 'finished' : ''].filter(Boolean).join(' · '))),
+    h('progress', { class: 'sim-prog', max: 1, value: Math.min(1, Math.max(0, frac)), 'aria-label': 'Progress of the run' }),
+    h('div', { class: 'row transport' },
+      h('button', { class: `with-icon ${SIM.playing ? 'on' : 'primary'}`, disabled: S.busy || (SIM.busy && !SIM.playing) || SIM.guide.running || live.done, 'data-f': 'play', onclick: simPlay }, icon(SIM.playing ? 'pause' : 'play'), SIM.playing ? 'Pause' : 'Play'),
+      iconButton('step', nations ? 'One step' : 'One generation', () => simStep({ steps: 1 }), { disabled: busy || live.done, 'data-f': 'one' }),
+      h('button', { disabled: busy || live.done, 'data-f': 'era', title: 'Run until the next era begins', onclick: () => simStep({ to: 'era' }) }, 'Next era'),
+      iconButton('end', 'Run to the end', () => simStep({ to: 'end' }), { disabled: busy || live.done, 'data-f': 'end' })),
+    h('div', { class: 'row' }, advBtn,
+      h('input', { type: 'number', class: 'years', min: 1, step: 1, value: adv, 'data-f': 'adv-n', 'aria-label': 'Years to advance', onchange: (e: Event) => {
         const el = e.target as HTMLInputElement;
         const v = Number(el.value);
         SIM.advance[stage] = Number.isFinite(v) && v >= 1 ? Math.round(v) : SIM.advance[stage];
         el.value = String(SIM.advance[stage]);
-        advBtn.textContent = `+${SIM.advance[stage]} years`;
-      } }),
-      advBtn,
-      h('button', { disabled: busy || live.done, onclick: () => simStep({ to: 'era' }) }, 'Next era'),
-      h('button', { disabled: S.busy || (SIM.busy && !SIM.playing) || SIM.guide.running || live.done, class: SIM.playing ? 'on' : '', onclick: simPlay }, SIM.playing ? 'Pause' : 'Play'),
-      h('button', { disabled: busy || live.done, onclick: () => simStep({ to: 'end' }) }, 'To the end')),
-    h('div', { class: 'row wrap' },
-      h('button', { class: 'primary', disabled: busy, title: 'Run to the end and keep this history as the stage result', onclick: simCommit }, live.done ? 'Keep this history' : 'Finish and keep'),
-      h('button', { disabled: busy, title: 'Start again from the beginning (directives so far are replayed)', onclick: () => simStart(stage) }, 'Restart'),
-      h('button', { disabled: S.busy || SIM.busy, onclick: simCancel }, 'Stop')),
-    h('div', { class: 'seg tabs' },
-      ...(['world', 'steer', 'guide'] as const).map((t) => h('button', { class: SIM.tab === t ? 'on' : '', onclick: () => { SIM.tab = t; if (t === 'guide' && !SIM.guide.settings) guideSettingsLoad(); renderSim(); } }, t === 'world' ? 'World' : t === 'steer' ? 'Steer' : 'AI guide'))),
+        advBtn.textContent = `Advance ${SIM.advance[stage]}`;
+      } }), h('span', { class: 'muted' }, 'years')),
+    h('div', { class: 'seg wide', role: 'group', 'aria-label': 'Live run' },
+      ...(['world', 'steer', 'guide'] as const).map((t) => h('button', { class: SIM.tab === t ? 'on' : '', 'aria-pressed': SIM.tab === t, 'data-f': `tab-${t}`, onclick: () => { SIM.tab = t; if (S.pick) stopPick(); if (t === 'guide' && !SIM.guide.settings) guideSettingsLoad(); renderSim(); } }, t === 'world' ? 'World' : t === 'steer' ? 'Steer' : 'AI guide'))),
   );
   const body = h('div', { class: 'sim-body' });
-  box.append(body);
+  box.append(body, h('div', { class: 'actions sticky' },
+    h('button', { disabled: S.busy || SIM.busy, 'data-f': 'stop', title: 'Leave the run; the step keeps its previous result', onclick: simCancel }, 'Stop'),
+    h('button', { disabled: busy, 'data-f': 'restart', title: 'Start again from the beginning (directives so far are replayed)', onclick: () => simStart(stage) }, 'Restart'),
+    h('button', { class: 'primary', disabled: busy, 'data-f': 'keep', title: 'Run to the end and keep this history as the stage result', onclick: simCommit }, live.done ? 'Keep this history' : 'Finish and keep')));
   if (!st) return;
   if (stage === 'nations') {
     const pend = st.pending_institution;
-    if (pend) {
+    if (pend && SIM.tab !== 'world') {
+      body.append(h('button', { class: 'live-note', 'data-f': 'pend', onclick: () => { SIM.tab = 'world'; if (S.pick) stopPick(); renderSim(); } }, h('span', {}, `${words(pend.name)} is ready to be born`), 'Choose where'));
+    } else if (pend) {
       const choose = async (province: number | null) => {
         const r = await simCall('sim_directive', { action: 'institution_birth', args: { institution: pend.index, province }, note: province === null ? 'left to chance' : '' });
-        if (r) toast(`${pend.name} will be born ${province === null ? 'where chance takes it' : 'in ' + (pend.candidates.find((c: any) => c.province === province)?.name ?? '#' + province)}. Step on.`);
+        if (r) toast(`${words(pend.name)} will be born ${province === null ? 'where chance takes it' : 'in ' + (pend.candidates.find((c: any) => c.province === province)?.name ?? '#' + province)}. Step on.`);
       };
       body.append(h('div', { class: 'callout' },
-        h('b', {}, `The institution of ${pend.name} is ready to be born (${pend.era} era).`),
-        h('div', { class: 'muted small' }, 'Choose its birthplace among the candidates (gold stars on the map), or let chance pick one weighted by their scores.'),
+        h('b', {}, `${words(pend.name)} is ready to be born`),
+        h('p', { class: 'muted' }, 'Choose its birthplace among the gold stars on the map, or let chance pick one, weighted by their scores.'),
         ...pend.candidates.map((c: any) => h('div', { class: 'item' },
-          h('span', { class: 'link', onclick: () => R.lookAt(fromLatLon((c.at[0] * Math.PI) / 180, (c.at[1] * Math.PI) / 180)) }, `${c.name} `, h('span', { class: 'muted' }, `#${c.province} · ${c.owner_name} · score ${c.score}`)),
-          h('button', { class: 'small', disabled: busy, onclick: () => choose(c.province) }, 'Here'))),
-        h('div', { class: 'row' }, h('button', { disabled: busy, onclick: () => choose(null) }, 'Let chance decide'))));
+          h('button', { class: 'link', title: 'Show on the map', onclick: () => R.lookAt(fromLatLon((c.at[0] * Math.PI) / 180, (c.at[1] * Math.PI) / 180)) }, c.name, h('small', {}, `${c.owner_name} · score ${c.score}`)),
+          h('button', { class: 'small', disabled: busy, onclick: () => choose(c.province) }, 'Choose'))),
+        h('button', { disabled: busy, onclick: () => choose(null) }, 'Let chance decide')));
     }
-    body.append(h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: SIM.askBirth, onchange: (e: Event) => { SIM.askBirth = (e.target as HTMLInputElement).checked; } }), ' Ask me where institutions are born'));
   }
   const fmtM = (x: number) => (x >= 1e6 ? `${(x / 1e6).toFixed(1)} M` : `${Math.round(x / 1000)}k`);
+  const line = (text: string) => h('p', { class: 'muted' }, text);
+  const swatch = (c: number[]) => h('i', { class: 'swatch', style: `background: rgb(${c.map(Math.round).join(',')})` });
   if (SIM.tab === 'world') {
     if (stage === 'cultures') {
-      body.append(h('div', { class: 'muted' }, `${st.cultures.length} cultures in ${st.groups} groups · ${fmtM(st.population)} people · ${st.settled_provinces} of ${st.land_provinces} provinces settled`));
-      for (const c of st.cultures.slice(0, 10)) {
-        const cc = cultureColor(c.id, c.group).map(Math.round);
-        body.append(h('div', { class: 'item' }, h('span', {}, h('i', { class: 'swatch', style: `background: rgb(${cc.join(',')})` }), `${c.name} `, h('span', { class: 'muted' }, `#${c.id}`)),
-          h('span', { class: 'muted' }, `${fmtM(c.population)} · ${c.provinces} prov.${c.regions?.[0]?.name ? ' · ' + c.regions[0].name : ''}`)));
-      }
+      body.append(h('div', { class: 'summary' }, stat('Cultures', `${st.cultures.length} in ${st.groups} groups`), stat('People', fmtM(st.population)), stat('Settled', `${st.settled_provinces} of ${st.land_provinces} provinces`)));
+      body.append(h('h4', {}, 'Largest cultures'), h('div', { class: 'list' }, ...st.cultures.slice(0, 10).map((c: any) => h('div', { class: 'item' }, h('span', {}, swatch(cultureColor(c.id, c.group)), c.name),
+        h('span', { class: 'muted' }, `${fmtM(c.population)} · ${c.provinces} prov.${c.regions?.[0]?.name ? ' · ' + c.regions[0].name : ''}`)))));
       const ev = (st.events ?? []).slice(-8).reverse();
-      if (ev.length) body.append(h('h4', {}, 'Recent events'), ...ev.map((e: any) => h('div', { class: 'muted small' }, `${Math.round(e.year)}: ${e.event} ${SIM.cultures.get(e.culture)?.name ?? '#' + e.culture}${e.other ? ' / ' + (SIM.cultures.get(e.other)?.name ?? '#' + e.other) : ''}`)));
+      if (ev.length) body.append(h('h4', {}, 'Recent events'), ...ev.map((e: any) => line(`${Math.round(e.year)}: ${e.event} ${SIM.cultures.get(e.culture)?.name ?? '#' + e.culture}${e.other ? ' / ' + (SIM.cultures.get(e.other)?.name ?? '#' + e.other) : ''}`)));
     } else {
-      body.append(h('div', { class: 'muted' }, `${st.nations.length} nations · ${st.ruled_provinces} of ${st.land_provinces} provinces ruled · ${fmtM(st.population)} people · ${st.railways} railway lines`));
-      if (st.leader) body.append(h('div', { class: 'muted small' }, `Most advanced: ${st.leader.name} (${st.leader.era}, technology ${Math.round(st.leader.tech)}) · ${Object.entries(st.eras ?? {}).map(([k, v]) => `${v} ${k}`).join(', ')}`));
-      const tr = st.transport;
-      if (tr) body.append(h('div', { class: 'muted small' }, `Roads ${Math.round(tr.road_km.track).toLocaleString()} km track, ${Math.round(tr.road_km.paved).toLocaleString()} km paved, ${Math.round(tr.road_km.highway).toLocaleString()} km highway · rail ${Math.round(tr.rail_km).toLocaleString()} km, ${tr.junctions} junctions · ${tr.ports ?? 0} ports · ${tr.airports} airports`));
-      const born = (st.institutions ?? []).filter((x: any) => x.born !== null);
-      if (born.length || st.next_institution) body.append(h('div', { class: 'muted small' },
-        `Institutions: ${born.map((x: any) => `${x.name} (${x.born}, ${x.province_name}; ${x.nations_in_era} nations)`).join(' · ') || 'none yet'}${st.next_institution ? ` · next: ${st.next_institution.name}, from ${st.next_institution.earliest}${st.next_institution.chosen ? ' (birthplace chosen)' : ''}` : ''}`));
-      for (const e of (st.empires ?? []).filter((x: any) => x.dissolved === null)) body.append(h('div', { class: 'muted small' }, `${e.name}: emperor #${e.emperor}, ${e.kings} kings, ${e.dukes} dukes, ${e.territory_provinces} provinces of imperial territory`));
-      if (st.tags?.length) body.append(h('div', { class: 'muted small' }, `Tags: ${st.tags.map((t: any) => `${t.tag}${t.scope === 'world' ? '' : ' (' + t.scope + ' #' + t.id + ')'}`).join(', ')}`));
-      for (const n of st.nations.slice(0, 12)) {
-        const nc = nationColor(n.id).map(Math.round);
-        body.append(h('div', { class: 'item link', onclick: () => {
-          const p = S.political?.byProv.get(n.capital);
-          if (p?.center) R.lookAt(fromLatLon((p.center[0] * Math.PI) / 180, (p.center[1] * Math.PI) / 180));
-        } }, h('span', {}, h('i', { class: 'swatch', style: `background: rgb(${nc.join(',')})` }), `${n.name} `, h('span', { class: 'muted' }, `#${n.id}`)),
-          h('span', { class: 'muted' }, `${n.rank ? n.rank + ' · ' : ''}${n.era} · ${n.provinces} prov. · ${fmtM(n.population)} · treasury ${fmtM(n.treasury)}${n.bankrupt ? ' (bankrupt)' : ''}${n.reforming ? ' (reforming)' : ''}${n.overseas_provinces ? ' · ' + n.overseas_provinces + ' overseas' : ''}`)));
-      }
-      if (st.cities?.length) {
-        body.append(h('h4', {}, 'Largest cities'), ...st.cities.slice(0, 8).map((c: any) => h('div', { class: 'item' },
-          h('span', {}, `${c.name}${c.capital ? ' ★' : ''}${c.station ? ' 🚉' : ''}${c.airport ? ' ✈' : ''}`),
-          h('span', { class: 'muted' }, `${fmtM(c.population)}${c.attraction ? ' · pull ' + (c.attraction > 0 ? '+' : '') + c.attraction : ''}${SIM.nations.get(c.owner) ? ' · ' + SIM.nations.get(c.owner).name : ''}`))));
-      }
-      if (st.pins?.length) {
-        body.append(h('h4', {}, `City pins (${st.ruins ?? 0} cities in ruins)`), ...st.pins.map((p: any) => h('div', { class: 'item' },
-          h('span', {}, `#${p.id} ${p.province_name} ${p.value > 0 ? '+' : ''}${p.value}${p.label ? ' · ' + p.label : ''}${p.by === 'guide' ? ' (guide)' : ''}`),
-          h('button', { class: 'x', title: 'Remove', disabled: busy || live.done, onclick: () => simCall('sim_directive', { action: 'pin_remove', args: { pin: p.id } }) }, '×'))));
-      } else if (st.ruins) body.append(h('div', { class: 'muted small' }, `${st.ruins} cities in ruins. City pins: tool on the left, or the Steer tab.`));
-      if (st.effects?.length) body.append(h('h4', {}, 'In effect'), ...st.effects.map((e: any) => h('div', { class: 'muted small' }, `${e.effect} · nation #${e.nation}${e.target ? ' → #' + e.target : ''}${e.factor !== undefined ? ' ×' + e.factor : ''} until ${e.until}`)));
+      body.append(h('div', { class: 'summary' }, stat('Nations', String(st.nations.length)), stat('People', fmtM(st.population)), stat('Land ruled', `${st.ruled_provinces} of ${st.land_provinces} provinces`), stat('Railway lines', String(st.railways))));
+      if (st.leader) body.append(line(`Most advanced: ${st.leader.name} (${st.leader.era}, technology ${Math.round(st.leader.tech)}). ${Object.entries(st.eras ?? {}).map(([k, v]) => `${v} ${k}`).join(', ')}.`));
+      body.append(h('h4', {}, 'Largest nations'), h('div', { class: 'list' }, ...st.nations.slice(0, 12).map((n: any) => h('button', { class: 'item link', title: `Show the capital. ${n.rank ? n.rank + ', ' : ''}treasury ${fmtM(n.treasury)}`, onclick: () => {
+        const p = S.political?.byProv.get(n.capital);
+        if (p?.center) R.lookAt(fromLatLon((p.center[0] * Math.PI) / 180, (p.center[1] * Math.PI) / 180));
+      } }, h('span', {}, swatch(nationColor(n.id)), n.name),
+        h('span', { class: 'muted' }, `${n.era} · ${n.provinces} prov.${n.overseas_provinces ? ` (${n.overseas_provinces} overseas)` : ''} · ${fmtM(n.population)}${n.bankrupt ? ' · bankrupt' : ''}${n.reforming ? ' · reforming' : ''}`)))));
       const ev = (st.events ?? []).slice(-10).reverse();
-      if (ev.length) body.append(h('h4', {}, 'Recent events'), ...ev.map((e: any) => h('div', { class: 'muted small' }, `${e.year}: ${e.text}`)));
+      if (ev.length) body.append(h('h4', {}, 'Recent events'), ...ev.map((e: any) => line(`${e.year}: ${e.text}`)));
+      if (st.cities?.length) body.append(h('h4', {}, 'Largest cities'), h('div', { class: 'list' }, ...st.cities.slice(0, 8).map((c: any) => h('div', { class: 'item' },
+        h('span', {}, `${c.name}${c.capital ? ' ★' : ''}`),
+        h('span', { class: 'muted' }, `${fmtM(c.population)}${[c.station ? 'station' : '', c.airport ? 'airport' : ''].filter(Boolean).map((x) => ' · ' + x).join('')}${c.attraction ? ' · pull ' + (c.attraction > 0 ? '+' : '') + c.attraction : ''}${SIM.nations.get(c.owner) ? ' · ' + SIM.nations.get(c.owner).name : ''}`)))));
+      if (st.pins?.length) {
+        body.append(h('h4', {}, `City pins (${st.ruins ?? 0} cities in ruins)`), h('div', { class: 'list' }, ...st.pins.map((p: any) => h('div', { class: 'item' },
+          h('span', {}, `${p.province_name}${p.label ? ', ' + p.label : ''}`), h('span', { class: 'muted' }, `#${p.id} · ${p.value > 0 ? '+' : ''}${p.value}${p.by === 'guide' ? ' · guide' : ''}`),
+          iconButton('close', 'Remove this pin', () => simCall('sim_directive', { action: 'pin_remove', args: { pin: p.id } }), { disabled: busy || live.done })))));
+      } else if (st.ruins) body.append(line(`${st.ruins} cities in ruins. City pins (Y) can revive or empty a city.`));
+      const born = (st.institutions ?? []).filter((x: any) => x.born !== null);
+      if (born.length || st.next_institution) body.append(h('h4', {}, 'Institutions'),
+        ...born.map((x: any) => line(`${x.name}: ${x.born}, ${x.province_name}; ${x.nations_in_era} nations in its era`)),
+        ...(st.next_institution ? [line(`Next: ${st.next_institution.name}, from ${st.next_institution.earliest}${st.next_institution.chosen ? ' (birthplace chosen)' : ''}`)] : []));
+      const tr = st.transport;
+      const km = (x: number) => Math.round(x).toLocaleString();
+      if (tr) body.append(h('h4', {}, 'Transport'), line(`Roads: ${km(tr.road_km.track)} km track, ${km(tr.road_km.paved)} km paved, ${km(tr.road_km.highway)} km highway. Rail: ${km(tr.rail_km)} km, ${tr.junctions} junctions. ${tr.ports ?? 0} ports, ${tr.airports} airports.`));
+      for (const e of (st.empires ?? []).filter((x: any) => x.dissolved === null)) body.append(line(`${e.name}: emperor #${e.emperor}, ${e.kings} kings, ${e.dukes} dukes, ${e.territory_provinces} provinces of imperial territory`));
+      if (st.tags?.length) body.append(line(`Tags: ${st.tags.map((t: any) => `${t.tag}${t.scope === 'world' ? '' : ' (' + t.scope + ' #' + t.id + ')'}`).join(', ')}`));
+      if (st.effects?.length) body.append(h('h4', {}, 'In effect'), ...st.effects.map((e: any) => line(`${e.effect}, ${idName('nation', e.nation) || 'nation #' + e.nation}${e.target ? ' → ' + (idName('nation', e.target) || '#' + e.target) : ''}${e.factor !== undefined ? ' ×' + e.factor : ''} until ${e.until}`)));
+      body.append(h('label', { class: 'switch' }, h('span', {}, 'Ask me where institutions are born', h('small', {}, 'Stops the run before each birth')), h('input', { type: 'checkbox', role: 'switch', 'data-f': 'ask', checked: SIM.askBirth, onchange: (e: Event) => { SIM.askBirth = (e.target as HTMLInputElement).checked; } })));
     }
   }
   if (SIM.tab === 'steer') {
-    const sel = h('select', { onchange: (e: Event) => { SIM.action = (e.target as HTMLSelectElement).value; SIM.form = {}; renderSim(); } }) as HTMLSelectElement;
-    body.append(h('p', { class: 'muted small' }, 'A directive applies from the next step and is saved with the world. Ids are shown when you hover the map (province, state, region, culture, nation).'), sel);
-    simActions(stage).then((acts) => {
-      if (!sel.isConnected) return;
-      if (!SIM.action || !acts.some((a) => a.name === SIM.action)) SIM.action = acts[0]?.name ?? '';
-      sel.append(...acts.map((a) => h('option', { value: a.name, selected: a.name === SIM.action }, a.name.replace(/_/g, ' '))));
+    const acts = SIM.actions.get(stage);
+    if (!acts) {
+      body.append(line('Loading directives…'));
+      simActions(stage).then(renderSim).catch((e) => toast(`Failed to load directives: ${e}`, true));
+    } else {
+      if (!acts.some((a) => a.name === SIM.action)) SIM.action = acts[0]?.name ?? '';
       const a = acts.find((x) => x.name === SIM.action);
-      if (!a) return;
-      const form = h('div', { class: 'form sim-form' });
-      for (const [k, sp] of Object.entries<any>(a.schema.properties ?? {})) {
-        const types: string[] = Array.isArray(sp.type) ? sp.type : [sp.type];
-        const ph = types.includes('array') ? 'ids, e.g. 12, 40' : types.includes('null') ? 'optional' : sp.minimum !== undefined ? `${sp.minimum} to ${sp.maximum}` : '';
-        const choices: string[] | null = sp.enum ?? (types.includes('boolean') ? ['true', 'false'] : null);
-        if (choices && SIM.form[k] === undefined) SIM.form[k] = choices[0];
-        form.append(h('label', { title: sp.description ?? '' }, h('span', {}, k.replace(/_/g, ' ')),
-          choices
-            ? h('select', { onchange: (e: Event) => (SIM.form[k] = (e.target as HTMLSelectElement).value) }, ...choices.map((c) => h('option', { value: c, selected: SIM.form[k] === c }, c.replace(/_/g, ' '))))
-            : h('input', { type: types.includes('number') || types.includes('integer') ? 'number' : 'text', placeholder: ph, value: SIM.form[k] ?? '', step: 'any', oninput: (e: Event) => (SIM.form[k] = (e.target as HTMLInputElement).value) })));
-      }
-      form.append(h('label', { class: 'wide' }, h('span', {}, 'note'), h('input', { type: 'text', placeholder: 'why (for the chronicle)', value: SIM.note, oninput: (e: Event) => (SIM.note = (e.target as HTMLInputElement).value) })));
-      sel.after(h('div', { class: 'muted small' }, a.description), form,
-        h('div', { class: 'row' }, h('button', { class: 'primary', disabled: busy || live.done, onclick: async () => {
+      body.append(h('label', { class: 'field' }, h('span', {}, 'Directive'), h('select', { 'data-f': 'action', onchange: (e: Event) => { SIM.action = (e.target as HTMLSelectElement).value; SIM.form = {}; if (S.pick) stopPick(); renderSim(); } },
+        ...acts.map((x) => h('option', { value: x.name, selected: x.name === SIM.action }, words(x.name))))));
+      if (a) {
+        body.append(line(a.description));
+        const form = h('div', { class: 'sim-form' });
+        for (const [k, sp] of Object.entries<any>(a.schema.properties ?? {})) {
+          const types: string[] = Array.isArray(sp.type) ? sp.type : [sp.type];
+          const many = types.includes('array');
+          const kind = PICKS[k] ?? (a.name === 'tag' && k === 'id' && (SIM.form.scope ?? 'world') !== 'world' ? SIM.form.scope : undefined);
+          const optional = types.includes('null');
+          const range = sp.minimum !== undefined ? `${sp.minimum} to ${sp.maximum}` : '';
+          const choices: string[] | null = sp.enum ?? (types.includes('boolean') ? ['true', 'false'] : null);
+          if (choices && SIM.form[k] === undefined) SIM.form[k] = choices[0];
+          const id = `d-${k}`;
+          const names = kind ? (SIM.form[k] ?? '').split(/[\s,;]+/).filter(Boolean).map((x) => idName(kind, Number(x))).filter(Boolean).join(', ') : '';
+          form.append(h('div', { class: `field ${kind ? 'wide' : ''}` }, h('label', { for: id, title: sp.description ?? '' }, words(k), optional ? h('small', {}, ' optional') : null),
+            h('div', { class: 'row' }, choices
+              ? h('select', { id, 'data-f': id, onchange: (e: Event) => { SIM.form[k] = (e.target as HTMLSelectElement).value; renderSim(); } }, ...choices.map((c) => h('option', { value: c, selected: SIM.form[k] === c }, types.includes('boolean') ? (c === 'true' ? 'Yes' : 'No') : words(c))))
+              : h('input', { id, 'data-f': id, type: types.includes('number') || types.includes('integer') ? 'number' : 'text', placeholder: many ? 'ids, e.g. 12, 40' : kind ? 'id' : range, value: SIM.form[k] ?? '', step: 'any', oninput: (e: Event) => (SIM.form[k] = (e.target as HTMLInputElement).value) }),
+              kind ? h('button', { class: `with-icon ${S.pick?.key === k ? 'on' : ''}`, 'data-f': `${id}-pick`, onclick: () => (S.pick?.key === k ? (stopPick(), renderSim()) : (startPick(k, kind, many), renderSim())) }, icon('target'), 'Pick') : null),
+            names ? h('small', { class: 'muted' }, names) : null));
+        }
+        form.append(h('label', { class: 'field wide' }, h('span', {}, 'Note for the chronicle', h('small', {}, ' optional')), h('input', { type: 'text', 'data-f': 'note', placeholder: 'Why it happens', value: SIM.note, oninput: (e: Event) => (SIM.note = (e.target as HTMLInputElement).value) })));
+        body.append(form, h('button', { class: 'primary', disabled: busy || live.done, 'data-f': 'apply', onclick: async () => {
+          if (S.pick) stopPick();
           const r = await simCall('sim_directive', { action: a.name, args: formArgs(a.schema), note: SIM.note });
-          if (r) { SIM.note = ''; toast(`${a.name.replace(/_/g, ' ')} applies from the next step`); }
-        } }, 'Apply')));
-    }).catch((e) => {
-      toast(`Failed to load directives: ${e}`, true);
-    });
-    const applied = [...(st.queued ?? []).map((d: any) => ({ ...d, queued: true })), ...(st.directives ?? []).slice(-14).reverse()];
-    if (applied.length) {
-      body.append(h('h4', {}, 'Directives so far'), ...applied.map((d: any) => {
+          if (r) { SIM.note = ''; renderSim(); toast(`${words(a.name)} applies from the next step`); }
+        } }, 'Apply from the next step'));
+      }
+      const applied = [...(st.queued ?? []).map((d: any) => ({ ...d, queued: true })), ...(st.directives ?? []).slice(-14).reverse()];
+      if (applied.length) body.append(h('h4', {}, 'Directives so far'), ...applied.map((d: any) => {
         const when = d.year !== undefined ? fmtYear(d.year, d.month) : d.tick;
-        const what = d.action === 'note' ? `“${d.args?.text ?? ''}”` : `${d.action.replace(/_/g, ' ')} ${JSON.stringify(Object.fromEntries(Object.entries(d.args ?? {}).filter(([, v]) => v !== null && !(Array.isArray(v) && !v.length))))}`;
-        return h('div', { class: 'muted small' }, `${when}: ${what}${d.note ? ' — ' + d.note : ''}${d.by === 'guide' ? ' (guide)' : ''}${d.queued ? ' (from the next step)' : d.applied === false ? ' (no effect)' : ''}`);
+        const what = d.action === 'note' ? `“${d.args?.text ?? ''}”` : `${words(d.action)}: ${argText(d.args)}`;
+        return line(`${when}: ${what}${d.note ? '. ' + d.note : ''}${d.by === 'guide' ? ' (guide)' : ''}${d.queued ? ' (from the next step)' : d.applied === false ? ' (no effect)' : ''}`);
       }));
     }
   }
-  if (SIM.tab === 'guide') {
-    const g = SIM.guide;
-    const cfg = g.settings;
-    const ready = cfg && !cfg.error && cfg.model && (cfg.has_key || (cfg.base_url ?? '').includes('localhost') || (cfg.base_url ?? '').includes('127.0.0.1'));
-    body.append(
-      h('div', { class: 'row' },
-        h('span', { class: 'muted small', style: 'flex:1' }, cfg?.error ? cfg.error : cfg ? `${cfg.provider === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible'} · ${cfg.model || 'no model'} · ${cfg.has_key ? 'key ' + (cfg.key_source === 'settings' ? cfg.key_hint : 'from ' + cfg.key_source) : 'no key'}` : 'Loading settings…'),
-        h('button', { class: 'small', onclick: () => {
-          g.showSettings = !g.showSettings;
-          if (g.showSettings && cfg && !cfg.error) {
-            g.settingsDraft = { provider: cfg.provider, base_url: cfg.base_url, model: cfg.model, effort: cfg.effort };
-          } else {
-            g.settingsDraft = null;
-            g.keyDraft = '';
-          }
-          renderSim();
-        } }, g.showSettings ? 'Hide settings' : 'Settings')),
-    );
-    if (g.showSettings && cfg && !cfg.error) {
-      const draft = g.settingsDraft ?? (g.settingsDraft = { provider: cfg.provider, base_url: cfg.base_url, model: cfg.model, effort: cfg.effort });
-      const preset = h('select', { onchange: (e: Event) => {
-        const pr = g.presets.find((x) => x.id === (e.target as HTMLSelectElement).value);
-        if (pr) { Object.assign(draft, { provider: pr.provider, base_url: pr.base_url, model: pr.model }); renderSim(); }
-      } }, h('option', { value: '' }, 'Choose a provider…'), ...g.presets.map((pr) => h('option', { value: pr.id, selected: !!pr.base_url && pr.base_url === draft.base_url && pr.provider === draft.provider }, pr.label)));
-      const hint = g.presets.find((pr) => pr.base_url && pr.base_url === draft.base_url)?.hint ?? '';
-      const inp = (k: keyof typeof draft, label: string, ph = '') => h('label', {}, h('span', {}, label), h('input', { type: 'text', value: draft[k] ?? '', placeholder: ph, oninput: (e: Event) => (draft[k] = (e.target as HTMLInputElement).value) }));
-      body.append(h('div', { class: 'form sim-form' },
-        h('label', { class: 'wide' }, h('span', {}, 'Preset'), preset),
-        h('label', {}, h('span', {}, 'Format'), h('select', { onchange: (e: Event) => { draft.provider = (e.target as HTMLSelectElement).value; renderSim(); } },
-          h('option', { value: 'anthropic', selected: draft.provider === 'anthropic' }, 'Anthropic Messages API'), h('option', { value: 'openai', selected: draft.provider === 'openai' }, 'OpenAI-compatible'))),
-        draft.provider === 'anthropic' ? h('label', {}, h('span', {}, 'Effort'), h('select', { onchange: (e: Event) => (draft.effort = (e.target as HTMLSelectElement).value) },
-          ...['low', 'medium', 'high'].map((x) => h('option', { value: x, selected: draft.effort === x }, x)))) : h('span', {}),
-        inp('base_url', 'Base URL', 'https://…'), inp('model', 'Model', 'model id'),
-        h('label', { class: 'wide' }, h('span', {}, 'API key'), h('input', { type: 'password', autocomplete: 'off', value: g.keyDraft, placeholder: cfg.has_key ? (cfg.key_source === 'settings' ? `saved (${cfg.key_hint}); type to replace` : `using ${cfg.key_source}`) : 'paste your key', oninput: (e: Event) => (g.keyDraft = (e.target as HTMLInputElement).value) })),
-      ), hint ? h('div', { class: 'muted small' }, hint) : '',
-      h('div', { class: 'muted small' }, `Saved on this computer only (${cfg.path}), never in a world.`),
-      h('div', { class: 'row' },
-        h('button', { onclick: async () => {
-          try {
-            const args: any = { provider: draft.provider, base_url: draft.base_url, model: draft.model, effort: draft.effort };
-            if (g.keyDraft) args.api_key = g.keyDraft;
-            g.settings = await api.json('guide_config_set', args);
-            g.settingsDraft = { provider: g.settings.provider, base_url: g.settings.base_url, model: g.settings.model, effort: g.settings.effort };
-            g.keyDraft = '';
-            toast('Guide settings saved');
-          } catch (e) { toast(String(e), true); }
-          renderSim();
-        } }, 'Save'),
-        h('button', { onclick: async () => {
-          const stop = pollProgress();
-          try { const r = await api.json('guide_test', {}); toast(`${r.model}: ${r.text}`); } catch (e) { toast(String(e), true); }
-          stop();
-        } }, 'Test'),
-        cfg.key_source === 'settings' ? h('button', { onclick: async () => {
-          try {
-            g.settings = await api.json('guide_config_set', { api_key: '' });
-            g.settingsDraft = { provider: g.settings.provider, base_url: g.settings.base_url, model: g.settings.model, effort: g.settings.effort };
-            toast('Saved API key removed');
-          } catch (e) { toast(String(e), true); }
-          renderSim();
-        } }, 'Forget key') : null));
-    }
-    body.append(
-      h('label', { class: 'sim-goal' }, h('span', { class: 'muted small' }, 'The history you want to see'),
-        h('textarea', { rows: 4, placeholder: stage === 'cultures' ? 'e.g. Two great peoples: one on the western continent, one spread over the islands; the steppe people should split into many tribes.' : 'e.g. A sea empire grows in the south and colonises the east; by 1800 it breaks into three kingdoms. The northern city-states stay independent.', oninput: (e: Event) => { g.goal = (e.target as HTMLTextAreaElement).value; } }, g.goal)),
-      h('div', { class: 'row wrap' },
-        h('label', { class: 'check' }, 'Years per turn ', h('input', { type: 'number', class: 'years', min: 5, value: g.years[stage], onchange: (e: Event) => {
-          const el = e.target as HTMLInputElement;
-          const v = Number(el.value);
-          g.years[stage] = Number.isFinite(v) && v >= 5 ? Math.round(v) : g.years[stage];
-          el.value = String(g.years[stage]);
-        } })),
-        h('label', { class: 'check' }, 'Max directives ', h('input', { type: 'number', class: 'years', min: 1, max: 12, value: g.maxActions, onchange: (e: Event) => {
-          const el = e.target as HTMLInputElement;
-          const v = Number(el.value);
-          g.maxActions = Number.isFinite(v) ? Math.max(1, Math.min(12, Math.round(v))) : g.maxActions;
-          el.value = String(g.maxActions);
-        } }))),
-      h('div', { class: 'row' },
-        g.running
-          ? h('button', { class: 'on', onclick: () => { g.running = false; renderSim(); } }, 'Pause after this turn')
-          : h('button', { class: 'primary', disabled: S.busy || SIM.busy || live.done || !ready, title: ready ? '' : 'Set up a provider, model and key first', onclick: guideRun }, g.log.length ? 'Continue guiding' : 'Start guiding'),
-        h('span', { class: 'muted small' }, g.tokens[0] ? `${g.tokens[0].toLocaleString()} tokens in · ${g.tokens[1].toLocaleString()} out` : '')),
-      h('p', { class: 'muted small' }, 'Each turn the simulation advances, the model reads a summary of the world and your goal, then issues directives and writes a line for the chronicle. It needs the model only while guiding: the directives are saved, so re-runs replay without it.'),
-    );
-    for (const t of [...g.log].reverse().slice(0, 30)) {
-      body.append(h('div', { class: 'guide-turn' }, h('b', {}, String(Math.round(t.position))), ' ', t.narration || h('span', { class: 'muted' }, '(no note)'),
-        ...t.actions.map((a) => h('div', { class: `small ${a.ok ? 'muted' : 'err'}` }, `${a.ok ? '✓' : '✗'} ${a.action.replace(/_/g, ' ')} ${a.ok ? JSON.stringify(Object.fromEntries(Object.entries(a.args ?? {}).filter(([, v]) => v !== null && !(Array.isArray(v) && !v.length)))) : a.error ?? ''}`))));
-    }
+  if (SIM.tab === 'guide') fillGuide(body, stage, live);
+}
+
+/** The AI guide tab: provider settings, the goal and the log of its turns. */
+function fillGuide(body: HTMLElement, stage: string, live: NonNullable<Status['live']>) {
+  const g = SIM.guide;
+  const cfg = g.settings;
+  const ready = cfg && !cfg.error && cfg.model && (cfg.has_key || (cfg.base_url ?? '').includes('localhost') || (cfg.base_url ?? '').includes('127.0.0.1'));
+  body.append(
+    h('div', { class: 'row' },
+      h('span', { class: 'muted' }, cfg?.error ? cfg.error : cfg ? `${cfg.provider === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible'} · ${cfg.model || 'no model'} · ${cfg.has_key ? 'key ' + (cfg.key_source === 'settings' ? cfg.key_hint : 'from ' + cfg.key_source) : 'no key'}` : 'Loading settings…'),
+      h('button', { class: 'small', 'data-f': 'g-set', 'aria-expanded': g.showSettings, onclick: () => {
+        g.showSettings = !g.showSettings;
+        if (g.showSettings && cfg && !cfg.error) {
+          g.settingsDraft = { provider: cfg.provider, base_url: cfg.base_url, model: cfg.model, effort: cfg.effort };
+        } else {
+          g.settingsDraft = null;
+          g.keyDraft = '';
+        }
+        renderSim();
+      } }, g.showSettings ? 'Hide' : ready ? 'Provider' : 'Set up')),
+  );
+  if (g.showSettings && cfg && !cfg.error) {
+    const draft = g.settingsDraft ?? (g.settingsDraft = { provider: cfg.provider, base_url: cfg.base_url, model: cfg.model, effort: cfg.effort });
+    const preset = h('select', { 'data-f': 'g-preset', onchange: (e: Event) => {
+      const pr = g.presets.find((x) => x.id === (e.target as HTMLSelectElement).value);
+      if (pr) { Object.assign(draft, { provider: pr.provider, base_url: pr.base_url, model: pr.model }); renderSim(); }
+    } }, h('option', { value: '' }, 'Choose a provider…'), ...g.presets.map((pr) => h('option', { value: pr.id, selected: !!pr.base_url && pr.base_url === draft.base_url && pr.provider === draft.provider }, pr.label)));
+    const hint = g.presets.find((pr) => pr.base_url && pr.base_url === draft.base_url)?.hint ?? '';
+    const inp = (k: keyof typeof draft, label: string, ph = '') => h('label', { class: 'field wide' }, h('span', {}, label), h('input', { type: 'text', 'data-f': `g-${k}`, value: draft[k] ?? '', placeholder: ph, oninput: (e: Event) => (draft[k] = (e.target as HTMLInputElement).value) }));
+    body.append(h('div', { class: 'box' }, h('div', { class: 'sim-form' },
+      h('label', { class: 'field wide' }, h('span', {}, 'Provider'), preset),
+      h('label', { class: 'field' }, h('span', {}, 'Format'), h('select', { 'data-f': 'g-format', onchange: (e: Event) => { draft.provider = (e.target as HTMLSelectElement).value; renderSim(); } },
+        h('option', { value: 'anthropic', selected: draft.provider === 'anthropic' }, 'Anthropic Messages API'), h('option', { value: 'openai', selected: draft.provider === 'openai' }, 'OpenAI-compatible'))),
+      draft.provider === 'anthropic' ? h('label', { class: 'field' }, h('span', {}, 'Effort'), h('select', { 'data-f': 'g-effort', onchange: (e: Event) => (draft.effort = (e.target as HTMLSelectElement).value) },
+        ...['low', 'medium', 'high'].map((x) => h('option', { value: x, selected: draft.effort === x }, x)))) : null,
+      inp('base_url', 'Base URL', 'https://…'), inp('model', 'Model', 'model id'),
+      h('label', { class: 'field wide' }, h('span', {}, 'API key'), h('input', { type: 'password', 'data-f': 'g-key', autocomplete: 'off', value: g.keyDraft, placeholder: cfg.has_key ? (cfg.key_source === 'settings' ? `saved (${cfg.key_hint}); type to replace` : `using ${cfg.key_source}`) : 'Paste your key', oninput: (e: Event) => (g.keyDraft = (e.target as HTMLInputElement).value) })),
+    ), hint ? h('p', { class: 'muted' }, hint) : null,
+    h('p', { class: 'muted' }, `Saved on this computer only (${cfg.path}), never in a world.`),
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', 'data-f': 'g-save', onclick: async () => {
+        try {
+          const args: any = { provider: draft.provider, base_url: draft.base_url, model: draft.model, effort: draft.effort };
+          if (g.keyDraft) args.api_key = g.keyDraft;
+          g.settings = await api.json('guide_config_set', args);
+          g.settingsDraft = { provider: g.settings.provider, base_url: g.settings.base_url, model: g.settings.model, effort: g.settings.effort };
+          g.keyDraft = '';
+          toast('Guide settings saved');
+        } catch (e) { toast(String(e), true); }
+        renderSim();
+      } }, 'Save'),
+      h('button', { 'data-f': 'g-test', onclick: async () => {
+        const stop = pollProgress();
+        try { const r = await api.json('guide_test', {}); toast(`${r.model}: ${r.text}`); } catch (e) { toast(String(e), true); }
+        stop();
+      } }, 'Test'),
+      cfg.key_source === 'settings' ? h('button', { onclick: async () => {
+        try {
+          g.settings = await api.json('guide_config_set', { api_key: '' });
+          g.settingsDraft = { provider: g.settings.provider, base_url: g.settings.base_url, model: g.settings.model, effort: g.settings.effort };
+          toast('Saved API key removed');
+        } catch (e) { toast(String(e), true); }
+        renderSim();
+      } }, 'Forget key') : null)));
+  }
+  body.append(
+    h('label', { class: 'field' }, h('span', {}, 'The history you want to see'),
+      h('textarea', { rows: 5, 'data-f': 'goal', placeholder: stage === 'cultures' ? 'Two great peoples: one on the western continent, one spread over the islands. The steppe people should split into many tribes.' : 'A sea empire grows in the south and colonises the east; by 1800 it breaks into three kingdoms. The northern city-states stay independent.', oninput: (e: Event) => { g.goal = (e.target as HTMLTextAreaElement).value; } }, g.goal)),
+    h('div', { class: 'sim-form' },
+      h('label', { class: 'field' }, h('span', {}, 'Years per turn'), h('input', { type: 'number', 'data-f': 'g-years', min: 5, value: g.years[stage], onchange: (e: Event) => {
+        const el = e.target as HTMLInputElement;
+        const v = Number(el.value);
+        g.years[stage] = Number.isFinite(v) && v >= 5 ? Math.round(v) : g.years[stage];
+        el.value = String(g.years[stage]);
+      } })),
+      h('label', { class: 'field' }, h('span', {}, 'Directives per turn, at most'), h('input', { type: 'number', 'data-f': 'g-max', min: 1, max: 12, value: g.maxActions, onchange: (e: Event) => {
+        const el = e.target as HTMLInputElement;
+        const v = Number(el.value);
+        g.maxActions = Number.isFinite(v) ? Math.max(1, Math.min(12, Math.round(v))) : g.maxActions;
+        el.value = String(g.maxActions);
+      } }))),
+    h('div', { class: 'row' },
+      g.running
+        ? h('button', { class: 'on', 'data-f': 'g-run', onclick: () => { g.running = false; renderSim(); } }, 'Pause after this turn')
+        : h('button', { class: 'primary', 'data-f': 'g-run', disabled: S.busy || SIM.busy || live.done || !ready, title: ready ? '' : 'Set up a provider, model and key first', onclick: guideRun }, g.log.length ? 'Continue guiding' : 'Start guiding'),
+      h('span', { class: 'muted' }, g.tokens[0] ? `${g.tokens[0].toLocaleString()} tokens in, ${g.tokens[1].toLocaleString()} out` : ready ? '' : 'Set up a provider first.')),
+    h('p', { class: 'muted' }, 'Each turn the simulation advances, the model reads a summary of the world and your goal, then issues directives and writes a line for the chronicle. The directives are saved, so running the stage again needs no model.'),
+  );
+  for (const t of [...g.log].reverse().slice(0, 30)) {
+    body.append(h('div', { class: 'guide-turn' }, h('b', {}, String(Math.round(t.position))), ' ', t.narration || h('span', { class: 'muted' }, '(no note)'),
+      ...t.actions.map((a) => h('div', { class: a.ok ? 'muted' : 'err' }, `${a.ok ? '✓' : '✗'} ${words(a.action)} ${a.ok ? argText(a.args) : a.error ?? ''}`))));
   }
 }
 
-// ------------------------------------------------------------------ step cards
+// ------------------------------------------------------------------ side panel: stages and step cards
+
+/** The four stage tabs, with how far each stage is generated. */
+function renderStages() {
+  const st = S.status!;
+  const box = $('#stages');
+  keepFocus(box, () => {
+    box.innerHTML = '';
+    for (const s of STAGES) {
+      const states = st.steps.slice(s.from, s.to).map((x) => x.state);
+      const state = states.every((x) => x === 'done') ? 'done' : states.some((x) => x === 'stale') ? 'stale' : states.some((x) => x === 'done') ? 'part' : 'empty';
+      const live = st.live && STEPS[s.from].key === st.live.stage;
+      const say = live ? 'live run' : { done: 'up to date', stale: 'stale', part: 'partly generated', empty: 'not generated' }[state];
+      box.append(h('button', {
+        role: 'tab', 'aria-selected': S.stage === s.stage, tabindex: S.stage === s.stage ? 0 : -1, 'data-f': `stage-${s.stage}`, class: `${state} ${live ? 'live' : ''}`,
+        title: `Stage ${s.stage}: ${s.title} (${say})`, 'aria-label': `Stage ${s.stage}, ${s.name}, ${say}`,
+        onclick: () => goStage(s.stage),
+        onkeydown: (e: KeyboardEvent) => {
+          const to = e.key === 'ArrowRight' ? s.stage + 1 : e.key === 'ArrowLeft' ? s.stage - 1 : 0;
+          if (to < 1 || to > 4) return;
+          e.preventDefault();
+          goStage(to);
+          ($('#stages').children[to - 1] as HTMLElement).focus();
+        },
+      }, h('span', { class: 'mark' }, state === 'done' ? icon('check') : String(s.stage)), h('span', {}, s.name)));
+    }
+  });
+}
 
 function renderSteps() {
   const st = S.status;
   if (!st) return;
+  renderStages();
   const box = $('#steps');
-  const scroll = box.scrollTop;
-  box.innerHTML = '';
-  box.append(h('div', { class: 'steps-head' }, h('b', {}, 'Stage 1 · Make the planet'),
-    h('label', { class: 'check', title: 'Re-run the edited step automatically after each brush stroke' },
-      h('input', { type: 'checkbox', checked: S.autoRun, onchange: (e: Event) => (S.autoRun = (e.target as HTMLInputElement).checked) }), 'Auto-update')));
-  STEPS.forEach((ui, idx) => {
-    if (idx === STAGE2_START) box.append(h('div', { class: 'steps-head stage' }, h('b', {}, 'Stage 2 · States and provinces')));
-    if (idx === STAGE3_START) box.append(h('div', { class: 'steps-head stage' }, h('b', {}, 'Stage 3 · Cultures')));
-    if (idx === STAGE4_START) box.append(h('div', { class: 'steps-head stage' }, h('b', {}, 'Stage 4 · Nations and history')));
-    box.append(stepCard(ui, idx, st.steps[idx]));
+  const def = STAGES[S.stage - 1];
+  const single = def.to - def.from === 1;
+  const liveHere = LIVE_STEPS.includes(STEPS[def.from].key);
+  keepFocus(box, () => {
+    box.innerHTML = '';
+    box.append(h('div', { class: 'steps-head' }, h('h2', {}, def.title),
+      h('label', { class: 'switch small', title: 'Re-run the edited step automatically after each brush stroke' }, h('span', {}, 'Auto-update'),
+        h('input', { type: 'checkbox', role: 'switch', 'data-f': 'auto', checked: S.autoRun, onchange: (e: Event) => (S.autoRun = (e.target as HTMLInputElement).checked) }))));
+    if (S.stage === 1 && !introSeen()) {
+      const tip = h('div', { class: 'tip' }, iconButton('close', 'Hide this tip', () => { try { localStorage.setItem('fwm.intro', '1'); } catch { /* ignore */ } S.introHidden = true; tip.remove(); }),
+        h('b', {}, 'Start here'), h('p', {}, 'Paint land with the tools on the map, or keep the generated continents. Then press “Generate planet” at the top. Every step below can be opened, tuned and run again.'));
+      box.append(tip);
+    }
+    if (st.live && !(liveHere && STEPS[def.from].key === st.live.stage)) {
+      const n = STAGES.find((x) => STEPS[x.from].key === st.live!.stage)!;
+      box.append(h('button', { class: 'live-note', 'data-f': 'live-note', onclick: () => goStage(n.stage) }, h('i', {}), h('span', {}, `Live run of Stage ${n.stage}`, h('small', {}, st.live.unit === 'year' ? `Year ${st.live.position} of ${st.live.end}` : `Generation ${st.live.position} of ${st.live.end}`)), 'Show'));
+    }
+    if (liveHere) box.append(viewSwitch());
+    if (liveHere && SIM.view === 'live') return;
+    for (let i = def.from; i < def.to; i++) box.append(stepCard(STEPS[i], i, st.steps[i], single));
   });
-  box.scrollTop = scroll;
+  box.classList.toggle('head-only', liveHere && SIM.view === 'live');
 }
 
-function stepCard(ui: StepUI, idx: number, ss: StepStatus): HTMLElement {
-  const open = S.openStep === ui.key;
-  const pill = h('span', { class: `pill ${ss.state}` }, ss.state === 'done' ? 'done' : ss.state === 'stale' ? 'stale' : '—');
-  const head = h('div', { class: 'card-head', onclick: () => {
-    S.openStep = open ? '' : ui.key;
-    if (!open && ui.layer) {
-      S.layer = ui.layer;
-      if (ui.key === 'hydrology') S.overlays.rivers = true;
-      refreshLayer();
-      renderTopbar();
-    }
-    if (!open && ui.tools.length && !ui.tools.includes(S.tool)) S.tool = 'navigate';
-    renderSteps();
-    renderToolbar();
-    renderSim();
-  } },
-    h('span', { class: 'num' }, String(idx + 1)), h('span', { class: 'title' }, ui.title),
-    ss.millis ? h('span', { class: 'ms' }, ss.millis < 1000 ? `${ss.millis} ms` : `${(ss.millis / 1000).toFixed(1)} s`) : null, pill);
-  const card = h('section', { class: `card ${open ? 'open' : ''} ${ss.state}` }, head);
+function introSeen(): boolean {
+  if (S.introHidden) return true;
+  try { return localStorage.getItem('fwm.intro') === '1'; } catch { return true; }
+}
+
+/** Stages 3 and 4: settings, or the simulation step by step. */
+function viewSwitch(): HTMLElement {
+  const set = (v: 'setup' | 'live') => { SIM.view = v; renderSteps(); renderSim(); };
+  return h('div', { class: 'seg wide', role: 'group', 'aria-label': 'Panel' },
+    h('button', { class: SIM.view === 'setup' ? 'on' : '', 'aria-pressed': SIM.view === 'setup', 'data-f': 'v-setup', onclick: () => set('setup') }, 'Settings and results'),
+    h('button', { class: SIM.view === 'live' ? 'on' : '', 'aria-pressed': SIM.view === 'live', 'data-f': 'v-live', onclick: () => set('live') }, S.status!.live && S.status!.live.stage === S.openStep ? 'Live run' : 'Step by step'));
+}
+
+const isDefault = (p: Param) => {
+  const d = S.status!.defaults?.[p.group]?.[p.key];
+  // The seed is an identity, not a setting that is on or off its default.
+  return d === undefined || p.key === 'seed' || d === S.status!.params[p.group][p.key];
+};
+
+/** A labelled line with the number of edits of a layer and a button that clears them. */
+function editsRow(n: number, one: string, many: string, clear: () => void, extra = ''): HTMLElement {
+  return h('div', { class: 'row edits' }, h('span', { class: 'muted' }, `${n} ${n === 1 ? one : many}${extra}`), n ? h('button', { class: 'small', onclick: clear }, 'Clear') : null);
+}
+
+function stepCard(ui: StepUI, idx: number, ss: StepStatus, single: boolean): HTMLElement {
+  const open = single || S.openStep === ui.key;
+  const say = ss.state === 'done' ? 'Up to date' : ss.state === 'stale' ? 'Stale' : 'Not run';
+  const time = ss.millis ? (ss.millis < 1000 ? `${ss.millis} ms` : `${(ss.millis / 1000).toFixed(1)} s`) : '';
+  const inner = [h('span', { class: 'num' }, ss.state === 'done' ? icon('check') : String(idx + 1)), h('span', { class: 'title' }, ui.title),
+    h('span', { class: `state ${ss.state}`, title: time ? `Last run took ${time}` : '' }, ss.state === 'done' && time ? time : say)];
+  const head = single ? h('div', { class: 'card-head' }, ...inner)
+    : h('button', { class: 'card-head', 'aria-expanded': open, 'data-f': `step-${ui.key}`, onclick: () => openStep(open ? '' : ui.key) }, ...inner, icon('chevron'));
+  const card = h('section', { class: `card ${open ? 'open' : ''} ${ss.state}`, 'data-step': ui.key }, head);
   if (!open) return card;
 
   const body = h('div', { class: 'card-body' }, h('p', { class: 'muted' }, ui.blurb));
-  const form = h('div', { class: 'form' });
+  if (ui.more) body.append(fold(`${ui.key}/more`, 'How it works', false, [h('p', { class: 'muted' }, ui.more)]));
   // Sketch parameters that only one base uses are shown with that base.
   const base = S.status!.edits.sketch_base;
   const unused = (p: Param) => (p.key === 'auto_continents' && base !== 'generated') || (p.key === 'drawing_freedom_km' && base !== 'drawing');
-  for (const p of ui.params) if (!unused(p)) form.append(paramInput(p));
-  body.append(form);
+  const params = ui.params.filter((p) => !unused(p));
+  const sections = SECTIONS[ui.key];
+  if (!sections) {
+    const form = h('div', { class: 'params' });
+    if (ui.key === 'sketch') form.append(h('div', { class: 'param' }, h('div', { class: 'p-row' }, h('label', { for: 'p-sketch-base' }, 'Start from'),
+      h('select', { id: 'p-sketch-base', 'data-f': 'sketch-base', onchange: (ev: Event) => mutate('set_sketch_base', { value: (ev.target as HTMLSelectElement).value }, 'sketch') },
+        ...([['generated', 'Generated continents'], ['drawing', 'My rough drawing'], ['ocean', 'Empty ocean']] as const).map(([v, label]) => h('option', { value: v, selected: base === v }, label))))));
+    for (const p of params) form.append(paramInput(p));
+    body.append(form);
+  } else {
+    // A parameter without a group still shows, at the end.
+    const other = params.map((p) => p.key).filter((key) => !sections.some(([, keys]) => keys.includes(key)));
+    [...sections, ...(other.length ? [['Other', other] as [string, string[]]] : [])].forEach(([title, keys], k) => {
+      const list = keys.map((key) => params.find((p) => p.key === key)).filter((p): p is Param => !!p);
+      const changed = list.filter((p) => !isDefault(p)).length;
+      body.append(fold(`${ui.key}/${title}`, title, k === 0, [h('div', { class: 'params' }, ...list.map(paramInput))], changed ? `${changed} changed` : ''));
+    });
+  }
 
   // Step-specific extras.
   const e = S.status!.edits;
+  const clear = (layer: string, rerun?: string) => () => void mutate('clear_layer', { layer }, rerun);
+  const file = (path: string, reload: () => void, remove: () => void) => h('div', { class: 'row' }, h('span', { class: 'muted file', title: path }, path.split(/[\\/]/).pop()),
+    h('button', { class: 'small', onclick: reload }, 'Reload'), h('button', { class: 'small', onclick: remove }, 'Remove'));
   if (ui.key === 'sketch') {
     const sm = ss.state === 'done' ? ss.meta : null;
-    form.prepend(h('label', {}, h('span', { title: 'What the strokes work on' }, 'Start from'),
-      h('select', { onchange: (ev: Event) => mutate('set_sketch_base', { value: (ev.target as HTMLSelectElement).value }, 'sketch') },
-        ...([['generated', 'Generated continents (seed)'], ['drawing', 'My drawing (procedural)'], ['ocean', 'Empty ocean (exact paint)']] as const)
-          .map(([v, label]) => h('option', { value: v, selected: e.sketch_base === v }, label)))));
     body.append(
       h('p', { class: 'muted' }, e.sketch_base === 'drawing'
         ? 'Draw a rough layout with the land and sea brushes. The generator gives it natural coasts, peninsulas, gulfs and islands, and keeps each landmass’s size; another seed gives other details. “Freedom from the drawing” sets how far coasts may stray.'
         : e.sketch_base === 'generated' ? 'Strokes paint over the continents generated from the seed.' : 'Strokes paint land exactly; coast noise only decides soft brush edges.'),
-      h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.sketch_strokes} strokes`
+      h('div', { class: 'row edits' }, h('span', { class: 'muted' }, `${e.sketch_strokes} stroke${e.sketch_strokes === 1 ? '' : 's'}`
         + (sm?.drawing_kept !== undefined && e.sketch_base === 'drawing' ? ` · ${Math.round(sm.drawing_kept * 100)}% of the drawn land is land` : '')),
-        h('button', { class: 'small', disabled: !e.sketch_strokes && !e.pins.length && !e.arrows.length, onclick: () => confirm('Clear all sketch strokes, pins and arrows?') && mutate('clear_layer', { layer: 'sketch' }, 'sketch') }, 'Clear sketch')),
-    );
+        e.sketch_strokes || e.pins.length || e.arrows.length ? h('button', { class: 'small', onclick: async () => {
+          if (await askConfirm('Clear the sketch?', 'Every sketch stroke, plate pin and motion arrow is removed. Undo brings them back.', 'Clear sketch')) await mutate('clear_layer', { layer: 'sketch' }, 'sketch');
+        } }, 'Clear') : null));
   }
   if (ui.key === 'plates') {
     const list = h('div', { class: 'list' });
-    e.pins.forEach((p, i) => list.append(h('div', { class: 'item' }, `Pin ${p.kind} · ${p.lat.toFixed(1)}°, ${p.lon.toFixed(1)}°`, h('button', { class: 'x', title: 'Remove', onclick: () => mutate('remove_pin', { index: i }) }, '×'))));
-    e.arrows.forEach((a, i) => list.append(h('div', { class: 'item' }, `Arrow ${Math.round(a.bearing_deg)}° · ${a.speed_mm_yr} mm/yr`, h('button', { class: 'x', title: 'Remove', onclick: () => mutate('remove_arrow', { index: i }) }, '×'))));
-    if (e.pins.length || e.arrows.length) body.append(h('h4', {}, 'Pins & arrows'), list);
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.plate_strokes} plate paint strokes`),
-      h('button', { class: 'small', disabled: !e.plate_strokes, onclick: () => mutate('clear_layer', { layer: 'plates' }) }, 'Clear plate paint')));
+    e.pins.forEach((p, i) => list.append(h('div', { class: 'item' }, h('span', {}, `Pin, ${p.kind}`), h('span', { class: 'muted' }, `${p.lat.toFixed(1)}°, ${p.lon.toFixed(1)}°`), iconButton('close', 'Remove this pin', () => mutate('remove_pin', { index: i })))));
+    e.arrows.forEach((a, i) => list.append(h('div', { class: 'item' }, h('span', {}, `Arrow, ${Math.round(a.bearing_deg)}°`), h('span', { class: 'muted' }, `${a.speed_mm_yr} mm/yr`), iconButton('close', 'Remove this arrow', () => mutate('remove_arrow', { index: i })))));
+    if (e.pins.length || e.arrows.length) body.append(h('h4', {}, 'Pins and arrows'), list);
+    body.append(editsRow(e.plate_strokes, 'plate paint stroke', 'plate paint strokes', clear('plates')));
   }
   if (ui.key === 'relief') {
     const imp = e.elevation_import;
-    body.append(h('h4', {}, 'Imported heightmap'),
-      imp
-        ? h('div', { class: 'row' }, h('span', { class: 'muted', title: imp.path, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1' }, imp.path.split(/[\\/]/).pop()),
-            h('button', { class: 'small', onclick: () => importHeightmap(imp.path, imp.encoding) }, 'Reload'),
-            h('button', { class: 'small', onclick: () => mutate('import_heightmap', { path: null }, 'relief') }, 'Remove'))
-        : h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, 'Replace the tectonic relief with an equirectangular PNG (e.g. an exported heightmap edited in GIMP).'),
-            h('button', { class: 'small', onclick: () => importHeightmap() }, 'Import…')));
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.elevation_strokes} elevation edits`),
-      h('button', { class: 'small', disabled: !e.elevation_strokes, onclick: () => mutate('clear_layer', { layer: 'elevation' }) }, 'Clear edits')));
+    body.append(h('h4', {}, 'Heightmap'),
+      imp ? file(imp.path, () => importHeightmap(imp.path, imp.encoding), () => mutate('import_heightmap', { path: null }, 'relief'))
+        : h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Replace the generated relief with an equirectangular PNG, for example an exported heightmap you edited.'), h('button', { class: 'small', onclick: () => importHeightmap() }, 'Import…')),
+      editsRow(e.elevation_strokes, 'elevation edit', 'elevation edits', clear('elevation')));
   }
-  if (ui.key === 'biomes') {
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.biome_strokes} biome paint strokes`),
-      h('button', { class: 'small', disabled: !e.biome_strokes, onclick: () => mutate('clear_layer', { layer: 'biomes' }) }, 'Clear paint')));
-  }
-  if (ui.key === 'habitability') {
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.barrier_strokes} barrier strokes`),
-      h('button', { class: 'small', disabled: !e.barrier_strokes, onclick: () => mutate('clear_layer', { layer: 'barriers' }) }, 'Clear barriers')));
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.site_pins} site pins`),
-      h('button', { class: 'small', disabled: !e.site_pins, onclick: () => mutate('clear_layer', { layer: 'sites' }) }, 'Clear pins')));
-  }
-  if (ui.key === 'states') {
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.state_strokes} state paint strokes`),
-      h('button', { class: 'small', disabled: !e.state_strokes, onclick: () => mutate('clear_layer', { layer: 'states' }) }, 'Clear paint')));
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.fertility_strokes} fertility strokes`),
-      h('button', { class: 'small', disabled: !e.fertility_strokes, onclick: () => mutate('clear_layer', { layer: 'fertility' }, 'habitability') }, 'Clear fertility')));
-  }
-  if (LIVE_STEPS.includes(ui.key)) {
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, 'Step by step, directives and the AI guide: panel on the map.'),
-      h('button', { class: 'small', disabled: !!S.status!.live || isBusy(), onclick: () => simStart(ui.key) }, 'Step by step')));
-  }
+  if (ui.key === 'biomes') body.append(editsRow(e.biome_strokes, 'biome paint stroke', 'biome paint strokes', clear('biomes')));
+  if (ui.key === 'habitability') body.append(editsRow(e.barrier_strokes, 'barrier stroke', 'barrier strokes', clear('barriers')), editsRow(e.site_pins, 'site pin', 'site pins', clear('sites')));
+  if (ui.key === 'states') body.append(editsRow(e.state_strokes, 'state paint stroke', 'state paint strokes', clear('states')), editsRow(e.fertility_strokes, 'fertility stroke', 'fertility strokes', clear('fertility', 'habitability')));
   if (ui.key === 'cultures') {
     const pins = e.band_pins ?? [];
-    const founders = S.status!.steps.find((x) => x.key === 'cultures')?.meta?.founders ?? [];
-    body.append(h('h4', {}, 'Founding peoples'),
-      h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, pins.length
-        ? `${pins.length} founding-band pins (${pins.reduce((a, b) => a + b.bands, 0)} bands) replace the random founders.`
-        : `Random founders (hollow circles on the map). Pin them to move or resize them.`),
-        !pins.length && founders.length ? h('button', { class: 'small', onclick: () => pinFounders(founders) }, 'Pin these') : null,
-        h('button', { class: 'small', disabled: !pins.length, onclick: () => mutate('clear_layer', { layer: 'bands' }, 'cultures') }, 'Clear pins')),
-      h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, `${e.attraction_strokes} attraction strokes`),
-        h('button', { class: 'small', disabled: !e.attraction_strokes, onclick: () => mutate('clear_layer', { layer: 'attraction' }, 'cultures') }, 'Clear attraction')));
+    const founders = ss.meta?.founders ?? [];
     const ce = e.culture_edits ?? 0;
-    const locked = S.status!.steps.find((x) => x.key === 'cultures')?.meta?.locked_cultures ?? 0;
-    body.append(h('h4', {}, 'Culture editor'),
-      h('p', { class: 'muted' }, 'Merge, split, paint, re-parent, rename and lock cultures. Edits pick a culture by where you click, apply at the end of the run, and come back whenever Stage 3 re-runs.'),
-      h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, `${ce} culture edits${locked ? `, ${locked} locked culture${locked === 1 ? '' : 's'}` : ''}`),
-        h('button', { class: 'small', disabled: !ce, onclick: () => { if (confirm('Remove every culture edit, locks included?')) mutate('clear_layer', { layer: 'cultures' }, 'cultures'); } }, 'Clear culture edits')));
+    const locked = ss.meta?.locked_cultures ?? 0;
+    body.append(h('h4', {}, 'Founding peoples'),
+      h('div', { class: 'row edits' }, h('span', { class: 'muted' }, pins.length
+        ? `${pins.length} founding-band pins (${pins.reduce((a, b) => a + b.bands, 0)} bands) replace the random founders.`
+        : 'Random founders, hollow circles on the map. Pin them to move or resize them.'),
+        !pins.length && founders.length ? h('button', { class: 'small', onclick: () => pinFounders(founders) }, 'Pin these') : null,
+        pins.length ? h('button', { class: 'small', onclick: clear('bands', 'cultures') }, 'Clear') : null),
+      editsRow(e.attraction_strokes, 'attraction stroke', 'attraction strokes', clear('attraction', 'cultures')),
+      h('h4', {}, 'Culture editor'),
+      h('p', { class: 'muted' }, 'Merge, split, paint, re-parent, rename and lock cultures with the tools on the map. Edits apply at the end of the run and come back whenever Stage 3 re-runs.'),
+      editsRow(ce, 'culture edit', 'culture edits', async () => {
+        if (await askConfirm('Clear the culture edits?', 'Every culture edit is removed, locks included. Undo brings them back.', 'Clear edits')) await mutate('clear_layer', { layer: 'cultures' }, 'cultures');
+      }, locked ? `, ${locked} locked` : ''));
   }
   if (ui.key === 'nations') {
     const seeds = e.nation_seeds ?? [];
     const n0 = S.status!.params.nations.initial_nations ?? 0;
     body.append(h('h4', {}, 'Nations at the start'),
-      h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, seeds.length
+      h('div', { class: 'row edits' }, h('span', { class: 'muted' }, seeds.length
         ? `${seeds.length} nation seed${seeds.length > 1 ? 's' : ''} (${seeds.map((x) => x.name || 'unnamed').join(', ')}), then ${n0} more by chance.`
         : `${n0} nations by chance. Place nation seeds (X) to choose where they are.`),
-        h('button', { class: 'small', disabled: !seeds.length, onclick: () => mutate('clear_layer', { layer: 'nation_seeds' }, 'nations') }, 'Clear seeds')));
+        seeds.length ? h('button', { class: 'small', onclick: clear('nation_seeds', 'nations') }, 'Clear') : null));
   }
   if (ui.key === 'provinces') {
     const imp = e.province_import;
-    body.append(h('h4', {}, 'Imported provinces'),
-      imp
-        ? h('div', { class: 'row' }, h('span', { class: 'muted', title: imp.png, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1' }, imp.png.split(/[\\/]/).pop()),
-            h('button', { class: 'small', onclick: () => importProvinces(imp.png, imp.csv) }, 'Reload'),
-            h('button', { class: 'small', onclick: () => mutate('import_provinces', { png: null }, 'provinces') }, 'Remove'))
-        : h('div', { class: 'row' }, h('span', { class: 'muted', style: 'flex:1' }, 'Replace the generated provinces with an edited provinces.png and definition.csv. Files are checked first; each cell then takes its province by majority pixel vote.'),
-            h('button', { class: 'small', onclick: () => importProvinces() }, 'Import…')));
-    body.append(h('div', { class: 'row' }, h('span', { class: 'muted' }, `${e.province_strokes} province paint strokes`),
-      h('button', { class: 'small', disabled: !e.province_strokes, onclick: () => mutate('clear_layer', { layer: 'provinces' }) }, 'Clear paint')));
+    body.append(h('h4', {}, 'Province map'),
+      imp ? file(imp.png, () => importProvinces(imp.png, imp.csv), () => mutate('import_provinces', { png: null }, 'provinces'))
+        : h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Replace the generated provinces with an edited provinces.png and definition.csv. The files are checked first.'), h('button', { class: 'small', onclick: () => importProvinces() }, 'Import…')),
+      editsRow(e.province_strokes, 'province paint stroke', 'province paint strokes', clear('provinces')));
   }
+
+  if (ss.meta && ss.state !== 'empty') body.append(fold(`${ui.key}/results`, 'Results', true, [summary(ui.key, ss.meta)], ss.state === 'stale' ? 'stale' : ''));
 
   const later = S.status!.steps.slice(idx).filter((x) => x.state !== 'empty').length;
   const busy = isBusy();
-  body.append(h('div', { class: 'actions' },
-    idx > 0 && later ? h('button', { class: 'small', disabled: busy, title: `Remove the results of this step and the ${later > 1 ? 'later ones' : 'next'} (your edits stay); run again to rebuild them`,
-      onclick: () => clearResults(ui.key, later) }, 'Clear from here') : null,
-    h('button', { class: 'primary', disabled: busy || ss.state === 'done', onclick: () => run(ui.key) },
-      busy ? 'Working…' : ss.state === 'done' ? 'Up to date' : idx === 0 ? 'Build grid' : `Run to step ${idx + 1}`)));
-  if (ss.meta && ss.state !== 'empty') body.append(summary(ui.key, ss.meta));
-  card.append(body);
+  card.append(body, h('div', { class: 'actions sticky' },
+    idx > 0 && later ? h('button', { disabled: busy, 'data-f': 'clear-from', title: `Remove the results of this step and the ${later > 1 ? 'later ones' : 'next'} (your edits stay); run again to rebuild them`, onclick: () => clearResults(ui.key, later) }, 'Clear from here') : null,
+    h('button', { class: ss.state === 'done' ? '' : 'primary', disabled: busy || ss.state === 'done', 'data-f': 'run', onclick: () => run(ui.key) },
+      busy ? 'Working…' : ss.state === 'done' ? 'Up to date' : idx === 0 ? 'Build grid' : idx > 0 && S.status!.steps[idx - 1].state === 'done' ? 'Run this step' : `Run steps up to ${idx + 1}`)));
   return card;
+}
+
+/** A foldable group whose state is remembered while the app is open. */
+function fold(id: string, title: string, openAtFirst: boolean, kids: HTMLElement[], note = ''): HTMLElement {
+  return h('details', { class: 'fold', open: S.sections.get(id) ?? openAtFirst, ontoggle: (e: Event) => S.sections.set(id, (e.target as HTMLDetailsElement).open) },
+    h('summary', { 'data-f': `fold-${id}` }, icon('chevron'), h('span', {}, title), note ? h('em', { class: note === 'stale' ? 'stale' : '' }, note) : null), ...kids);
+}
+
+/** Choose how the grey values of a heightmap mean heights. */
+function askEncoding(): Promise<any | null> {
+  return new Promise((resolve) => {
+    let out: any = null;
+    const lo = h('input', { type: 'number', value: -11000, step: 100, 'aria-label': 'Black, in metres' }) as HTMLInputElement;
+    const hi = h('input', { type: 'number', value: 9000, step: 100, 'aria-label': 'White, in metres' }) as HTMLInputElement;
+    const err = h('p', { class: 'field-err', role: 'alert' });
+    const opt = (value: string, title: string, note: string, checked = false, extra?: HTMLElement) =>
+      h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'enc', value, checked }), h('span', {}, h('b', {}, title), h('small', {}, note), extra));
+    const form = h('form', { onsubmit: (e: Event) => {
+      e.preventDefault();
+      const kind = (form.querySelector('input[name=enc]:checked') as HTMLInputElement).value;
+      if (kind === 'linear') {
+        const a = lo.valueAsNumber, b = hi.valueAsNumber;
+        if (!Number.isFinite(a) || !Number.isFinite(b) || a >= b) { err.textContent = 'White must be higher than black, for example −11000 and 9000.'; return; }
+        out = { kind, min_m: a, max_m: b };
+      } else out = kind === 'paradox8' ? { kind, sea_level_value: 20, max_elevation_m: 6500, max_depth_m: 6000 } : { kind };
+      d.close();
+    } },
+      opt('heightmap16', 'Exported by this app, 16-bit', 'heightmap16.png from Export', true),
+      opt('paradox8', 'Exported for CK3 or Victoria 3, 8-bit', 'Sea level at grey value 20'),
+      opt('linear', 'Another heightmap', 'Grey values rise evenly between two heights', false, h('div', { class: 'row' }, 'Black', lo, 'm, white', hi, 'm')), err,
+      h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), h('button', { type: 'submit', class: 'primary' }, 'Import')));
+    for (const i of [lo, hi]) i.addEventListener('focus', () => { (form.querySelector('input[value=linear]') as HTMLInputElement).checked = true; });
+    const d = openDialog('What do the grey values mean?', [form], { onClose: () => resolve(out) });
+    (form.querySelector('input') as HTMLElement).focus();
+  });
 }
 
 async function importHeightmap(path?: string, encoding?: any) {
   if (isBusy()) return;
   const p = path ?? (await api.pickPng('Import heightmap (equirectangular PNG)'));
   if (!p) return;
-  let enc = encoding;
-  if (!enc) {
-    const kind = window.prompt("Height encoding: heightmap16 (this app's 16-bit export), paradox8 (8-bit export, sea level 20) or linear", 'heightmap16');
-    if (!kind) return;
-    if (kind === 'paradox8') enc = { kind: 'paradox8', sea_level_value: 20, max_elevation_m: 6500, max_depth_m: 6000 };
-    else if (kind === 'linear') {
-      const r = window.prompt('Linear range: black and white in metres', '-11000, 9000');
-      if (!r) return;
-      const parts = r.split(',').map((s) => Number(s.trim()));
-      const [a, b] = parts;
-      if (parts.length !== 2 || !Number.isFinite(a) || !Number.isFinite(b) || a >= b) {
-        toast('Enter two finite numbers "min, max" with min < max (e.g. -11000, 9000).', true);
-        return;
-      }
-      enc = { kind: 'linear', min_m: a, max_m: b };
-    } else enc = { kind: 'heightmap16' };
-  }
+  const enc = encoding ?? (await askEncoding());
+  if (!enc) return;
   await mutate('import_heightmap', { path: p, encoding: enc }, 'relief');
 }
 
@@ -2098,18 +2514,34 @@ async function importProvinces(png?: string, csv?: string | null) {
   }
 }
 
+/** One setting: its name, an explanation on demand, a slider or number, and a reset once it differs from the default. */
 function paramInput(p: Param): HTMLElement {
   const v = S.status!.params[p.group][p.key];
-  const label = h('span', { title: p.hint ?? '' }, p.label);
+  const id = `p-${p.group}-${p.key}`;
+  const changed = !isDefault(p);
+  const def = S.status!.defaults?.[p.group]?.[p.key];
+  const shown = (x: number) => p.options?.find(([o]) => o === x)?.[1] ?? Number(x).toLocaleString(undefined, { maximumFractionDigits: 5 });
+  const hintKey = `hint/${p.group}.${p.key}`;
+  const row = h('div', { class: `param ${changed ? 'changed' : ''}`, 'data-param': `${p.group}.${p.key}` });
+  const hint = p.hint ? h('p', { class: 'hint', id: `${id}-hint`, hidden: !S.sections.get(hintKey) }, p.hint) : null;
+  const label = h('span', { class: 'p-label' }, h('label', { for: id }, p.label),
+    hint ? h('button', { class: 'info', 'aria-label': `About ${p.label}`, 'aria-expanded': !hint.hidden, 'data-f': `${id}-info`, title: p.hint, onclick: (e: Event) => {
+      hint.hidden = !hint.hidden;
+      S.sections.set(hintKey, !hint.hidden);
+      (e.currentTarget as HTMLElement).setAttribute('aria-expanded', String(!hint.hidden));
+    } }, '?') : null);
+  const reset = changed ? iconButton('reset', `Reset to ${shown(def)}`, () => setParam(p.group, p.key, def), { class: 'tiny', 'data-f': `${id}-reset` }) : null;
   if (p.options) {
-    return h('label', {}, label, h('select', { onchange: (e: Event) => setParam(p.group, p.key, Number((e.target as HTMLSelectElement).value)) },
-      ...p.options.map(([val, l]) => h('option', { value: val, selected: val === v }, l))));
+    row.append(h('div', { class: 'p-row' }, label, reset, h('select', { id, 'data-f': id, onchange: (e: Event) => setParam(p.group, p.key, Number((e.target as HTMLSelectElement).value)) },
+      ...p.options.map(([val, l]) => h('option', { value: val, selected: val === v }, l)))));
+    if (hint) row.append(hint);
+    return row;
   }
-  const range = p.max! - p.min! <= 100 && p.key !== 'seed';
-  const num = h('input', { type: 'number', min: p.min, max: p.max, step: p.step, value: v }) as HTMLInputElement;
-  const slider = range ? (h('input', { type: 'range', min: p.min, max: p.max, step: p.step, value: v }) as HTMLInputElement) : null;
+  const num = h('input', { id, 'data-f': id, type: 'number', min: p.min, max: p.max, step: p.step, value: v, 'aria-describedby': hint ? `${id}-hint` : null }) as HTMLInputElement;
+  const slider = p.max! - p.min! <= 100 && p.key !== 'seed'
+    ? (h('input', { type: 'range', 'data-f': `${id}-range`, 'aria-label': p.label, min: p.min, max: p.max, step: p.step, value: v }) as HTMLInputElement) : null;
   num.addEventListener('change', () => {
-    const nv = Number(num.value);
+    const nv = num.value.trim() === '' ? NaN : Number(num.value);
     if (!Number.isFinite(nv)) {
       num.value = String(S.status!.params[p.group][p.key]);
       return;
@@ -2117,16 +2549,18 @@ function paramInput(p: Param): HTMLElement {
     if (slider) slider.value = num.value;
     setParam(p.group, p.key, nv);
   });
-  slider?.addEventListener('input', () => {
-    num.value = slider.value;
-    setParam(p.group, p.key, Number(slider.value));
-  });
-  const extra = p.key === 'seed' ? h('button', { class: 'small', title: 'Random seed', onclick: () => {
+  // The setting is sent when the slider is let go: sending while it moves would rebuild the panel under the pointer.
+  slider?.addEventListener('input', () => { num.value = slider.value; });
+  slider?.addEventListener('change', () => setParam(p.group, p.key, Number(slider.value)));
+  const dice = p.key === 'seed' ? iconButton('dice', 'Random seed', () => {
     const s = Math.floor(Math.random() * 1e9);
     num.value = String(s);
     setParam('planet', 'seed', s);
-  } }, 'Dice') : null;
-  return h('label', { class: slider ? 'has-range' : '' }, label, h('div', { class: 'row' }, slider, num, extra));
+  }, { 'data-f': 'dice' }) : null;
+  row.append(h('div', { class: 'p-row' }, label, reset, num, dice));
+  if (slider) row.append(slider);
+  if (hint) row.append(hint);
+  return row;
 }
 
 /** Turn the random founders of the last run into pins (one band each), so they can be moved, resized or removed. */
@@ -2374,129 +2808,137 @@ function zonalChart(z: any[]): HTMLElement {
   return d;
 }
 
-// ------------------------------------------------------------------ toolbar & legend
+// ------------------------------------------------------------------ tools & legend
+
+function setTool(id: ToolId) {
+  S.tool = id;
+  drawBrush(null);
+  renderToolbar();
+}
+
+/** Tools offered now: those of the map editor or of the open step. */
+function currentTools(): ToolId[] {
+  return S.editor ? EDITOR_TOOLS : STEPS.find((s) => s.key === S.openStep)?.tools ?? [];
+}
 
 function renderToolbar() {
   const tb = $('#toolbar');
-  tb.innerHTML = '';
-  const open = STEPS.find((s) => s.key === S.openStep);
-  const ids: ToolId[] = ['navigate', ...(S.editor ? EDITOR_TOOLS : open?.tools ?? [])];
-  if (S.editor) tb.append(h('div', { class: 'tb-hint' }, 'Map editor'));
-  for (const id of ids) {
-    const t = TOOLS.find((x) => x.id === id)!;
-    tb.append(h('button', { class: S.tool === id ? 'on' : '', title: `${t.hint}${t.key ? ` (${t.key.toUpperCase()})` : ''}`, onclick: () => { S.tool = id; renderToolbar(); } }, t.label));
-  }
-  if (ids.length === 1) tb.append(h('div', { class: 'tb-hint' }, 'Open a step to see its tools.'));
+  const tools = currentTools();
+  tb.hidden = !tools.length;
+  $('#viewport').classList.toggle('editing', S.tool !== 'navigate' || !!S.pick);
+  keepFocus(tb, () => {
+    tb.innerHTML = '';
+    if (S.editor) tb.append(h('div', { class: 'tb-head' }, h('b', {}, 'Map editor'), iconButton('close', 'Leave the map editor', () => setEditor(false))));
+    for (const id of ['navigate' as ToolId, ...tools]) {
+      const t = TOOLS.find((x) => x.id === id)!;
+      tb.append(h('button', { class: S.tool === id ? 'on' : '', 'aria-pressed': S.tool === id, 'data-f': `t-${id}`, title: t.hint, onclick: () => setTool(id) },
+        icon(TOOL_ICONS[id]), h('span', {}, t.label), t.key ? h('kbd', {}, t.key.toUpperCase()) : null));
+    }
+  });
+  renderBrushbar();
+}
 
+/** Settings of the chosen tool, under the tools. */
+function renderBrushbar() {
   const bb = $('#brushbar');
-  bb.innerHTML = '';
   const t = TOOLS.find((x) => x.id === S.tool)!;
-  if (S.tool === 'navigate') {
-    bb.style.display = 'none';
-    return;
-  }
-  bb.style.display = '';
-  const slider = (label: string, key: keyof typeof S.brush, min: number, max: number, step: number, fmt: (v: number) => string) => {
-    const out = h('b', {}, fmt(S.brush[key]));
-    return h('label', {}, h('span', {}, label), h('input', { type: 'range', min, max, step, value: S.brush[key], oninput: (e: Event) => {
-      S.brush[key] = Number((e.target as HTMLInputElement).value);
-      out.textContent = fmt(S.brush[key]);
-    } }), out);
-  };
-  if (t.value !== 'pin' && S.tool !== 'arrow' && !t.gesture) {
-    bb.append(slider('Radius', 'radius_km', 30, 3000, 10, (v) => `${v} km`), slider('Strength', 'strength', 0.05, 1, 0.05, (v) => v.toFixed(2)), slider('Hardness', 'hardness', 0, 0.95, 0.05, (v) => v.toFixed(2)));
-    if (t.scatter) bb.append(slider('Scatter', 'scatter', 0.05, 1, 0.05, (v) => v.toFixed(2)), slider('Grain', 'grain_km', 40, 1500, 10, (v) => `${v} km`));
-  }
+  bb.hidden = S.tool === 'navigate';
+  if (bb.hidden) { bb.innerHTML = ''; return; }
   const val = S.toolValue[t.id] ?? t.defaultValue ?? 0;
   const setVal = (v: number) => (S.toolValue[t.id] = v);
-  if (t.value === 'metres') bb.append(h('label', {}, h('span', {}, S.tool === 'flatten' ? 'Target (m)' : 'Amount (m)'), h('input', { type: 'number', step: 50, value: val, onchange: (e: Event) => setVal(Number((e.target as HTMLInputElement).value)) })));
-  if (t.value === 'fertility' || t.value === 'attraction') {
-    const out = h('b', {}, (val > 0 ? '+' : '') + val.toFixed(2));
-    bb.append(h('label', {}, h('span', {}, t.value === 'fertility' ? 'Fertility (− barren, + fertile)' : 'Attraction (− ghost town, + metropolis)'), h('input', { type: 'range', min: -1, max: 1, step: 0.05, value: val, oninput: (e: Event) => {
-      const v = Number((e.target as HTMLInputElement).value);
-      setVal(v);
-      out.textContent = (v > 0 ? '+' : '') + v.toFixed(2);
-    } }), out));
-  }
-  if (t.value === 'provinces') bb.append(h('label', {}, h('span', {}, 'Provinces (0: default)'), h('input', { type: 'number', step: 1, min: 0, max: 200, value: val, onchange: (e: Event) => setVal(Number((e.target as HTMLInputElement).value)) })));
-  if (t.value === 'parts') bb.append(h('label', {}, h('span', {}, 'Daughter cultures'), h('input', { type: 'number', step: 1, min: 2, max: 5, value: val, onchange: (e: Event) => setVal(Math.max(2, Math.min(5, Math.round(Number((e.target as HTMLInputElement).value))))) })));
-  if (t.value === 'bands') bb.append(h('label', {}, h('span', {}, 'Bands'), h('input', { type: 'number', step: 1, min: 1, max: 200, value: val, onchange: (e: Event) => setVal(Number((e.target as HTMLInputElement).value)) })));
-  if (t.value === 'goods') {
-    const goods = TRADE_GOODS.map(([g], i) => [g, i + 1] as const).filter(([g]) => g !== 'none');
-    const crops = new Set(['cotton', 'sugar', 'coffee', 'tea', 'tobacco', 'rubber', 'silk', 'spices', 'dates', 'wine']);
-    const deps = DEPOSITS;
-    const opt = ([g, v]: readonly [string, number]) => h('option', { value: v, selected: val === v }, g);
-    bb.append(h('label', {}, h('span', {}, 'Paint'), h('select', { onchange: (e: Event) => setVal(Number((e.target as HTMLSelectElement).value)) },
-      h('optgroup', { label: 'Trade good' }, ...goods.filter(([g]) => !crops.has(g)).map(opt)),
-      h('optgroup', { label: 'Cash crop' }, ...goods.filter(([g]) => crops.has(g)).map(opt)),
-      h('optgroup', { label: 'Add deposit' }, ...deps.map((d, i) => h('option', { value: 101 + i, selected: val === 101 + i }, `+ ${d}`))),
-      h('optgroup', { label: 'Remove deposit' }, ...deps.map((d, i) => h('option', { value: 201 + i, selected: val === 201 + i }, `− ${d}`))))));
-  }
-  if (t.value === 'people') bb.append(h('label', {}, h('span', {}, 'Population'), h('input', { type: 'number', step: 1000, min: 0, value: val, onchange: (e: Event) => setVal(Number((e.target as HTMLInputElement).value)) })));
-  if (t.value === 'barrier') bb.append(h('label', {}, h('span', {}, 'Barrier strength'), h('input', { type: 'number', step: 1, min: 0, max: 50, value: val, onchange: (e: Event) => setVal(Number((e.target as HTMLInputElement).value)) })));
-  if (t.value === 'speed') bb.append(h('label', {}, h('span', {}, 'Speed (mm/yr)'), h('input', { type: 'number', step: 5, min: 1, max: 300, value: val, onchange: (e: Event) => setVal(Number((e.target as HTMLInputElement).value)) })));
-  if (t.value === 'plate') {
-    const plates = S.status!.steps[2].meta?.plates ?? [];
-    bb.append(h('label', {}, h('span', {}, 'Plate'), h('select', { onchange: (e: Event) => setVal(Number((e.target as HTMLSelectElement).value)) },
-      ...plates.map((p: any) => h('option', { value: p.id, selected: p.id === val }, `#${p.id} ${p.continental_fraction > 0.5 ? 'continental' : 'oceanic'} · ${p.area_mkm2.toFixed(1)} M km²`)))));
-    bb.append(h('span', { class: 'muted' }, 'Tip: hover a cell to see its plate id.'));
-  }
-  if (t.value === 'terrain') {
-    bb.append(h('label', {}, h('span', {}, 'Terrain'), h('select', { onchange: (e: Event) => setVal(Number((e.target as HTMLSelectElement).value)) },
-      ...TERRAIN.slice(2).map(([n], i) => h('option', { value: i + 2, selected: i + 2 === val }, n)))));
-  }
-  if (t.value === 'pin') {
-    bb.append(h('label', {}, h('span', {}, 'Plate kind'), h('select', { onchange: (e: Event) => (S.pinKind = (e.target as HTMLSelectElement).value) },
-      ...['auto', 'continental', 'oceanic'].map((k) => h('option', { value: k, selected: k === S.pinKind }, k)))));
-  }
-  bb.append(h('span', { class: 'muted hint' }, t.hint));
+  const slide = (label: string, v: number, min: number, max: number, step: number, fmt: (v: number) => string, set: (v: number) => void) => {
+    const out = h('b', {}, fmt(v));
+    return h('label', { class: 'slide' }, h('span', {}, label), out, h('input', { type: 'range', 'data-f': `b-${label}`, min, max, step, value: v, oninput: (e: Event) => {
+      const x = Number((e.target as HTMLInputElement).value);
+      set(x);
+      out.textContent = fmt(x);
+    } }));
+  };
+  const brush = (label: string, key: keyof typeof S.brush, min: number, max: number, step: number, fmt: (v: number) => string) => slide(label, S.brush[key], min, max, step, fmt, (v) => (S.brush[key] = v));
+  const number = (label: string, attrs: Record<string, any>, fix = (v: number) => v) => h('label', { class: 'line' }, h('span', {}, label), h('input', { type: 'number', 'data-f': 'b-value', value: val, ...attrs, onchange: (e: Event) => {
+    const el = e.target as HTMLInputElement;
+    const v = el.value.trim() === '' ? NaN : Number(el.value);
+    if (Number.isFinite(v)) setVal(fix(v));
+    el.value = String(S.toolValue[t.id] ?? t.defaultValue ?? 0);
+  } }));
+  const choose = (label: string, set: (v: string) => void, ...options: HTMLElement[]) => h('label', { class: 'line' }, h('span', {}, label), h('select', { 'data-f': 'b-value', onchange: (e: Event) => set((e.target as HTMLSelectElement).value) }, ...options));
+  const opt = (v: number | string, label: string) => h('option', { value: v, selected: v === val }, label);
+  const signed = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2);
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  keepFocus(bb, () => {
+    bb.innerHTML = '';
+    bb.append(h('p', { class: 'hint' }, t.hint));
+    if (t.value === 'metres') bb.append(number(S.tool === 'flatten' ? 'Target (m)' : 'Amount (m)', { step: 50 }));
+    if (t.value === 'fertility') bb.append(slide('Barren to fertile', val, -1, 1, 0.05, signed, setVal));
+    if (t.value === 'attraction') bb.append(slide('Ghost town to metropolis', val, -1, 1, 0.05, signed, setVal));
+    if (t.value === 'provinces') bb.append(number('Provinces (0: default)', { step: 1, min: 0, max: 200 }));
+    if (t.value === 'parts') bb.append(number('Daughter cultures', { step: 1, min: 2, max: 5 }, (v) => Math.max(2, Math.min(5, Math.round(v)))));
+    if (t.value === 'bands') bb.append(number('Bands', { step: 1, min: 1, max: 200 }));
+    if (t.value === 'goods') {
+      const goods = TRADE_GOODS.map(([g], i) => [g, i + 1] as const).filter(([g]) => g !== 'none');
+      const crops = new Set(['cotton', 'sugar', 'coffee', 'tea', 'tobacco', 'rubber', 'silk', 'spices', 'dates', 'wine']);
+      bb.append(choose('Paint', (v) => setVal(Number(v)),
+        h('optgroup', { label: 'Trade good' }, ...goods.filter(([g]) => !crops.has(g)).map(([g, v]) => opt(v, g))),
+        h('optgroup', { label: 'Cash crop' }, ...goods.filter(([g]) => crops.has(g)).map(([g, v]) => opt(v, g))),
+        h('optgroup', { label: 'Add deposit' }, ...DEPOSITS.map((d, i) => opt(101 + i, `+ ${d}`))),
+        h('optgroup', { label: 'Remove deposit' }, ...DEPOSITS.map((d, i) => opt(201 + i, `− ${d}`)))));
+    }
+    if (t.value === 'people') bb.append(number('Population', { step: 1000, min: 0 }));
+    if (t.value === 'barrier') bb.append(number('Barrier strength', { step: 1, min: 0, max: 50 }));
+    if (t.value === 'speed') bb.append(number('Speed (mm/yr)', { step: 5, min: 1, max: 300 }));
+    if (t.value === 'plate') {
+      const plates = S.status!.steps[2].meta?.plates ?? [];
+      bb.append(choose('Plate', (v) => setVal(Number(v)), ...plates.map((p: any) => opt(p.id, `#${p.id} ${p.continental_fraction > 0.5 ? 'continental' : 'oceanic'}, ${p.area_mkm2.toFixed(1)} M km²`))),
+        h('p', { class: 'hint' }, 'Point at the map to see the plate id in the status bar.'));
+    }
+    if (t.value === 'terrain') bb.append(choose('Terrain', (v) => setVal(Number(v)), ...TERRAIN.slice(2).map(([n], i) => opt(i + 2, n))));
+    if (t.value === 'pin') bb.append(choose('Plate kind', (v) => (S.pinKind = v), ...['auto', 'continental', 'oceanic'].map((k) => h('option', { value: k, selected: k === S.pinKind }, k))));
+    if (t.value !== 'pin' && S.tool !== 'arrow' && !t.gesture) {
+      bb.append(brush('Radius', 'radius_km', 30, 3000, 10, (v) => `${v} km`), brush('Strength', 'strength', 0.05, 1, 0.05, pct), brush('Hardness', 'hardness', 0, 0.95, 0.05, pct));
+      if (t.scatter) bb.append(brush('Scatter', 'scatter', 0.05, 1, 0.05, pct), brush('Grain', 'grain_km', 40, 1500, 10, (v) => `${v} km`));
+    }
+  });
 }
 
 let legendCollapsed = (() => { try { return localStorage.getItem('fwm.legend.collapsed') === '1'; } catch { return false; } })();
 
 function renderLegend(stale: boolean) {
   const lg = $('#legend');
-  lg.innerHTML = '';
   const L = S.legend;
-  if (!L) return;
+  if (!L) { lg.innerHTML = ''; return; }
   const n = L.items?.length ?? 0;
-  lg.classList.toggle('collapsed', legendCollapsed);
-  lg.classList.toggle('wide', n > 10);
-  lg.append(h('div', { class: 'lg-title', title: legendCollapsed ? 'Show the legend' : 'Hide the legend', onclick: () => {
-    legendCollapsed = !legendCollapsed;
-    try { localStorage.setItem('fwm.legend.collapsed', legendCollapsed ? '1' : '0'); } catch { /* ignore */ }
-    renderLegend(stale);
-  } }, h('span', { class: 'lg-caret' }, legendCollapsed ? '▸' : '▾'), h('span', { class: 'lg-name' }, L.title),
-    legendCollapsed && n ? h('span', { class: 'muted' }, ` (${n})`) : null, stale ? h('span', { class: 'pill stale' }, 'stale') : null));
+  const missing = layerState(S.layer) === 'empty' || (!L.items && !L.gradient);
+  keepFocus(lg, () => {
+    lg.innerHTML = '';
+    if (missing) {
+      const step = STEPS.find((s) => s.title === stepOfLayer(S.layer));
+      lg.append(h('p', { class: 'muted' }, `Not generated yet. This layer comes from “${stepOfLayer(S.layer)}”.`),
+        step ? h('button', { class: 'primary small', disabled: isBusy(), 'data-f': 'run-layer', onclick: () => run(step.key) }, 'Generate it') : '');
+      return;
+    }
+    if (stale) lg.append(h('p', { class: 'stale-note' }, icon('warn'), 'Stale: its inputs changed since it ran.'));
+    lg.append(h('button', { class: 'lg-title', 'data-f': 'legend', 'aria-expanded': !legendCollapsed, title: legendCollapsed ? 'Show the legend' : 'Hide the legend', onclick: () => {
+      legendCollapsed = !legendCollapsed;
+      try { localStorage.setItem('fwm.legend.collapsed', legendCollapsed ? '1' : '0'); } catch { /* ignore */ }
+      renderLegend(stale);
+    } }, h('span', {}, L.title), icon('chevron')));
+    if (legendCollapsed) return;
+    if (L.gradient) {
+      const st = L.gradient.stops;
+      const lo = st[0][0], hi = st[st.length - 1][0];
+      const css = st.map(([v, c]) => `rgb(${c.map(Math.round).join(',')}) ${(((v - lo) / (hi - lo)) * 100).toFixed(1)}%`).join(',');
+      lg.append(h('div', { class: 'grad', style: `background: linear-gradient(90deg, ${css})` }),
+        h('div', { class: 'grad-l' }, h('span', {}, `${lo.toLocaleString()} ${L.gradient.unit}`), h('span', {}, `${hi.toLocaleString()} ${L.gradient.unit}`)));
+    }
+    if (L.items) lg.append(h('div', { class: `items ${n > 14 && L.items.every((it) => it.label.length < 15) ? 'dense' : ''}` }, ...L.items.map((it) => h('div', { title: it.label }, h('i', { style: `background: rgb(${it.color.map(Math.round).join(',')})` }), it.label))));
+  });
   renderHover();
-  if (legendCollapsed) return;
-  if (L.gradient) {
-    const st = L.gradient.stops;
-    const lo = st[0][0], hi = st[st.length - 1][0];
-    const css = st.map(([v, c]) => `rgb(${c.map(Math.round).join(',')}) ${(((v - lo) / (hi - lo)) * 100).toFixed(1)}%`).join(',');
-    lg.append(h('div', { class: 'grad', style: `background: linear-gradient(90deg, ${css})` }),
-      h('div', { class: 'grad-l' }, h('span', {}, `${lo.toLocaleString()} ${L.gradient.unit}`), h('span', {}, `${hi.toLocaleString()} ${L.gradient.unit}`)));
-  }
-  if (L.items) {
-    const box = h('div', { class: 'items' });
-    for (const it of L.items) box.append(h('div', { title: it.label }, h('i', { style: `background: rgb(${it.color.map(Math.round).join(',')})` }), it.label));
-    lg.append(box);
-  }
-}
-
-let toastTimer: number | undefined;
-function toast(msg: string, err = false) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.className = err ? 'show err' : 'show';
-  clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.className = ''), err ? 7000 : 3000);
 }
 
 // ------------------------------------------------------------------ canvas interaction
 
 type Drag =
-  | { kind: 'nav'; x: number; y: number }
+  | { kind: 'nav'; x: number; y: number; moved: boolean; click: boolean }
   | { kind: 'link'; start: Vec3; end: Vec3 }
   | { kind: 'stroke'; points: Vec3[]; base: Map<number, number>; target: Float32Array | null; dmin: Map<number, number>; noise: Map<number, number>; seed: number; gen: Noise | null }
   | { kind: 'arrow'; start: Vec3 };
@@ -2520,9 +2962,8 @@ function bindCanvas() {
     cv.setPointerCapture(e.pointerId);
     const [x, y] = pos(e);
     const p = R.pick(x, y);
-    if (e.button !== 0 || S.tool === 'navigate' || space || !p || isBusy()) {
-      drag = { kind: 'nav', x: e.clientX, y: e.clientY };
-      cv.style.cursor = 'grabbing';
+    if (e.button !== 0 || S.tool === 'navigate' || S.pick || space || !p || isBusy()) {
+      drag = { kind: 'nav', x: e.clientX, y: e.clientY, moved: false, click: e.button === 0 && !space && (S.tool === 'navigate' || !!S.pick) };
       return;
     }
     if (S.tool === 'pin') {
@@ -2548,6 +2989,10 @@ function bindCanvas() {
     const [x, y] = pos(e);
     if (drag?.kind === 'nav') {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      // A few pixels of wobble still count as a click.
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      cv.style.cursor = 'grabbing';
       drag.x = e.clientX;
       drag.y = e.clientY;
       if (R.mode === 0) {
@@ -2600,7 +3045,11 @@ function bindCanvas() {
     drag = null;
     cv.style.cursor = '';
     if (!d) return;
-    if (d.kind === 'stroke') {
+    if (d.kind === 'nav') {
+      const p = d.moved || !d.click ? null : R.pick(...pos(e));
+      if (p && S.pick) await pickAt(p);
+      else if (p) { const [lat, lon] = toLatLon(p); await inspectAt((lat * 180) / Math.PI, (lon * 180) / Math.PI); }
+    } else if (d.kind === 'stroke') {
       const t = TOOLS.find((x) => x.id === S.tool)!;
       const stroke = {
         tool: t.rust ?? S.tool,
@@ -2631,11 +3080,14 @@ function bindCanvas() {
       }
       let name = '';
       if (t.rename) {
-        name = window.prompt(t.id === 'rename_state' ? 'New state name' : t.id === 'rename_culture' ? 'New culture name' : 'New province name')?.trim() ?? '';
+        const kind = t.id === 'rename_state' ? 'state' : t.id === 'rename_culture' ? 'culture' : 'province';
+        const old = await nameAt(kind, d.start);
+        if (!old) return toast(`There is no ${kind} here.`, true);
+        name = (await askText(`Rename ${old}`, { label: `New name of this ${kind}`, value: old }, 'Rename'))?.trim() ?? '';
         if (!name) return;
       }
       if (t.id === 'nation_seed' && !moved) {
-        const v = window.prompt('Name of the nation (leave empty for its capital\'s name)', '');
+        const v = await askText('New nation', { label: 'Name', placeholder: 'Its capital’s name', hint: 'Leave it empty to name the nation after its capital.' }, 'Found nation');
         if (v === null) return;
         name = v.trim();
       }
@@ -2681,11 +3133,16 @@ function bindCanvas() {
 
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const k = Math.exp(e.deltaY * 0.0012);
-    if (R.mode === 0) R.dist = Math.max(1.08, Math.min(8, 1 + (R.dist - 1) * k));
-    else R.zoom = Math.max(0.5, Math.min(60, R.zoom / k));
-    R.requestDraw();
+    zoomBy(Math.exp(e.deltaY * 0.0012));
   }, { passive: false });
+}
+
+/** Name of the province, state or culture at a point ('' where there is none). */
+async function nameAt(kind: 'province' | 'state' | 'culture', p: Vec3): Promise<string> {
+  const f = await getField(kind);
+  const P = await political();
+  const id = f?.values[S.grid!.nearest(p)];
+  return (id && (kind === 'state' ? P?.byState : kind === 'culture' ? P?.byCulture : P?.byProv)?.get(id)?.name) || '';
 }
 
 /** Restore cached sketch values and colours modified by paintPreview() if a stroke is cancelled or fails. */
@@ -2784,16 +3241,24 @@ function hover(p: Vec3 | null) {
   if (c === hoverCell) return;
   hoverCell = c;
   clearTimeout(hoverTimer);
-  hoverTimer = window.setTimeout(async () => {
-    if (isBusy()) return;
-    try {
-      const d = await api.json('probe', { cell: c, month: S.month });
-      if (d.state !== undefined) await political();
-      if (c !== hoverCell) return;
-      lastProbe = d;
-      renderHover();
-    } catch { /* ignore */ }
-  }, 60);
+  hoverTimer = window.setTimeout(() => probeHover(c), 60);
+}
+
+async function probeHover(c: number) {
+  if (isBusy()) return;
+  try {
+    const d = await api.json('probe', { cell: c, month: S.month });
+    if (d.state !== undefined) await political();
+    if (c !== hoverCell) return;
+    lastProbe = d;
+    renderHover();
+  } catch { /* ignore */ }
+}
+
+/** Ask again about the pinned place and the one under the pointer: the world or the month changed. */
+function refreshPlaces() {
+  void refreshInspector();
+  if (hoverCell >= 0 && S.grid && hoverCell < S.grid.n) void probeHover(hoverCell);
 }
 
 function riverClass(w: number): string {
@@ -2852,13 +3317,13 @@ function renderInfoTags() {
     renderInfoTags();
     renderHover();
   };
-  box.append(h('button', { class: infoTags.auto ? 'tag on' : 'tag', title: 'Show what fits the current map layer', onclick: () => {
+  box.append(h('button', { class: infoTags.auto ? 'tag on' : 'tag', 'aria-pressed': infoTags.auto, title: 'Show what fits the current map layer', onclick: () => {
     infoTags.auto = !infoTags.auto;
     if (!infoTags.auto) infoTags.on = [...active];
     save();
   } }, 'Auto'));
   for (const [id, label, tip] of INFO_TAGS) {
-    box.append(h('button', { class: active.has(id) ? (infoTags.auto ? 'tag auto' : 'tag on') : 'tag', title: tip, onclick: () => {
+    box.append(h('button', { class: active.has(id) ? (infoTags.auto ? 'tag auto' : 'tag on') : 'tag', 'aria-pressed': active.has(id), title: tip, onclick: () => {
       const on = new Set(active);
       if (on.has(id)) on.delete(id); else on.add(id);
       infoTags.auto = false;
@@ -2956,21 +3421,42 @@ function describe(d: any): [string, string][] {
 
 function bindKeys() {
   window.addEventListener('keydown', (e) => {
-    const tag = (e.target as HTMLElement).tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-    if (e.ctrlKey || e.metaKey) {
-      if (e.key === 'z') { e.preventDefault(); if (!isBusy() && S.status?.can_undo) void undoRedo('undo'); }
-      if (e.key === 'y' || (e.key === 'Z' && e.shiftKey)) { e.preventDefault(); if (!isBusy() && S.status?.can_redo) void undoRedo('redo'); }
-      if (e.key === 's') { e.preventDefault(); onSave(); }
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (dialogOpen()) return;
+    const el = e.target as HTMLElement;
+    const typing = el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'range', 'radio'].includes((el as HTMLInputElement).type));
+    if (mod) {
+      const k = e.key.toLowerCase();
+      if (k === 's') { e.preventDefault(); void onSave(e.shiftKey); }
+      if (k === 'o') { e.preventDefault(); void onOpen(); }
+      if (typing) return; // Ctrl+Z in a text field undoes typing
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); if (!isBusy() && S.status?.can_undo) void undoRedo('undo'); }
+      if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); if (!isBusy() && S.status?.can_redo) void undoRedo('redo'); }
       return;
     }
-    if (e.key === '[') { S.brush.radius_km = Math.max(30, Math.round(S.brush.radius_km / 1.25)); renderToolbar(); }
-    if (e.key === ']') { S.brush.radius_km = Math.min(3000, Math.round(S.brush.radius_km * 1.25)); renderToolbar(); }
-    if (e.key === 'g') setView(0);
-    if (e.key === 'f') setView(1);
-    const open = STEPS.find((s) => s.key === S.openStep);
-    const t = TOOLS.find((x) => x.key === e.key && (x.id === 'navigate' || (S.editor ? EDITOR_TOOLS : open?.tools ?? []).includes(x.id)));
-    if (t) { S.tool = t.id; renderToolbar(); }
+    if (typing || e.altKey || !S.status) return;
+    if (e.key === 'Escape') {
+      if (S.pick) { stopPick(); renderSim(); } else if (S.tool !== 'navigate') setTool('navigate');
+      else if (pinned) { pinned = null; renderInspector(); }
+      return;
+    }
+    if (e.key === '[') { S.brush.radius_km = Math.max(30, Math.round(S.brush.radius_km / 1.25)); renderBrushbar(); }
+    if (e.key === ']') { S.brush.radius_km = Math.min(3000, Math.round(S.brush.radius_km * 1.25)); renderBrushbar(); }
+    if (e.key === '\\') toggleSide();
+    if (e.key === '?') openHelp();
+    if (e.key === '+' || e.key === '=') zoomBy(1 / 1.35);
+    if (e.key === '-') zoomBy(1.35);
+    if (e.key === '0') resetView();
+    if (e.key === ',' || e.key === '.') {
+      const i = LAYERS.findIndex((l) => l.id === S.layer);
+      setLayer(LAYERS[(i + (e.key === '.' ? 1 : -1) + LAYERS.length) % LAYERS.length].id);
+    }
+    const key = e.key.toLowerCase();
+    if (key === 'g') setView(0);
+    if (key === 'f') setView(1);
+    const t = TOOLS.find((x) => x.key === key && (x.id === 'navigate' || currentTools().includes(x.id)));
+    if (t) setTool(t.id);
   });
 }
 

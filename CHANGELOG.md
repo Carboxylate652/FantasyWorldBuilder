@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**New interface**
+
+- **Less at once:** the three rows of controls are one header. The steps sit in four stage tabs, long lists of settings are grouped (the 46 of Nations in six groups), and map controls are next to the map.
+- **Settings:** a changed setting is marked and can be reset to its default, explanations open in place, and sliders no longer lose your grip while you drag.
+- **Search** (`Ctrl+K`) finds settings, map layers, steps, tools, states and nations.
+- **Place details:** click the map to pin everything known about a place. They and the status line follow a live run (the status line kept old values before).
+- **Step by step** moved from over the map into the side panel, and *Pick* fills in provinces, states, nations and cultures from a click on the map.
+- **Tools** have icons and show their shortcuts; panels over the map no longer cover each other. Progress shows over the map.
+- **Dialogs** of the app's own replace the browser's prompts, and *Open* asks before it discards unsaved changes.
+- **Light theme** (Settings: dark, light or as the system), keyboard shortcuts for the view, layers and side panel, and a list of them under `?`.
+
+**Climate**
+
 - **Winds along high ranges:** in the tropics and subtropics, low-level wind no longer comes down from a high range upwind; it turns to run along the range toward lower pressure (the low-level jet east of the Andes) under *Mountain blocking*. The western Amazon foothills get about twice the rain they had (Porto Velho 1830 → 2264 mm, real 2200), and Santa Cruz in Bolivia 118 → 408 mm (real 1300).
 - **Winter continentality reworked:** a cold dome grows as winter air crosses a continent from the open ocean (the Siberian and Canadian highs), carried by the wind onto east coasts, with a shallow inversion only in deep polar interiors. It replaces a cooling term that also warmed mid-latitude oceans and west coasts. Only broad, high ranges (the Rockies, the rim of Tibet) keep ocean air from moderating the winter; Europe's lower ranges do not. On Earth's terrain the January error falls from 4.3 to 2.9 °C (Harbin, Vladivostok, Ulaanbaatar, Astana, Chicago and Montreal much closer; Moscow -16 → -9 °C, real -6.5). Polar land with a deeply frozen year now carries an ice sheet (coastal Antarctica; on some generated worlds the cold rim of a polar continent becomes ice cap).
 - **Cooler continental summers:** up to about a fifth of the winter cold dome stays in summer, from about 30° poleward (snowmelt, wet soil and summer cloud), and over sun-heated summer land the wind carries air's temperature 700 km instead of 950. Winnipeg's July 27.3 → 20.5 °C (real 19.5), Ulaanbaatar 22.7 → 19.1 (18.0), Chicago 26.4 → 24.6 (24.0); Phoenix and Lisbon are warmer again in summer. Winters do not change.

@@ -57,7 +57,13 @@ cargo test --release -p worldcore -p fwm-update -p fwm-guide
 
 ### Add a map layer
 1. Write the field in the step (`f.put(...)`) and in its empty output.
-2. Add a `LayerDef` and a `case` in `colorize` (`app/src/layers.ts`), the layer's step in `stepOfLayer` (`app/src/main.ts`) and, if useful, a hover line in `describe`.
+2. Add a `LayerDef` and a `case` in `colorize` (`app/src/layers.ts`), the layer's step in `stepOfLayer` (`app/src/main.ts`) and, if useful, a line in `describe` (status line and place details).
+
+### Change the interface
+- `app/src/ui.ts` has the building blocks: `h` (elements), `iconButton`, `menu`, `togglePopover`, `openDialog`, `askConfirm`, `askText`, `toast`. Use the dialogs instead of `window.confirm` and `window.prompt`. Icons are in `icons.ts`.
+- Panels are rebuilt from the state by their `render…` function inside `keepFocus`, which puts focus and scroll back; give each control a unique `data-f` name for it.
+- `SECTIONS` (`schema.ts`) puts a step's parameters into groups; one that is missing there shows under *Other*. A new tool needs an entry in `TOOL_ICONS`.
+- Colours are tokens at the top of `style.css`, with values for the dark and the light theme. `--viewport-bg` must be `#rrggbb`: the renderer reads it.
 
 ### Add a step
 Add a variant to `Step` and `STEPS`, a parameter struct, a module under `stages/`, its inputs to the cache key, a `MODEL_VERSION` entry, a card in `schema.ts`, export and validation as needed. This changes `N_STEPS` and the project format; prefer extending an existing step when possible.
