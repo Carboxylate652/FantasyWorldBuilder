@@ -4,21 +4,26 @@ The desktop app (Tauri) and the browser UI (`worldgen serve --static app/dist`, 
 
 ## Layout
 
-- **Top bar:** New, Open…, Save, Save as…, Export…, Undo/Redo, Globe / Flat map, map layer, month (for monthly layers), *Overrides* (with the number of edits), *Edit map*, stage buttons *Stage 1*–*Stage 4* (a check mark when done), *Next: Stage N* / *Generate all*, and the version button (update settings).
-- **Second row:** overlays — Rivers, Borders, Wind, Plate motion, Pins, Latitudes — and globe relief exaggeration. *Latitudes* draws reference lines on the globe and the flat map: the equator (solid) and 30° and 60° north and south (dashed), under every other overlay; it is on by default and the choice is remembered.
-- **Left panel:** the twelve step cards in four stages. Each card has its parameters, a *Run to step N* button and a status (done, stale, not run) with its run time. Opening a card switches to its map layer and its tools.
-- **Tool box** (over the map): the open step's tools, the brush size and the tool's value.
-- **Step-by-step panel** (over the map, Cultures and Nations cards): see [steering.md](steering.md). In Stage 4 it shows the current time and step length, stops before an institution is born to let you pick its birthplace among the gold-starred candidates (or *Let chance decide*; uncheck *Ask me where institutions are born* to let chance always decide), and lists institutions, empires and tags in the World tab.
-- **Status line** (bottom): what is under the cursor — position, elevation, plate, climate, biome, province, state, region, continent (with ids), culture, nation, railway, road, port or good harbour, airport, era, embraced institutions, and the realm and imperial territory of feudal empires. The **info tags** at its left choose which kinds are shown: *Relief*, *Climate*, *Water*, *Land*, *Province*, *Culture*, *Nation*, *Transport*. *Auto* (the default) shows what fits the current map layer (outlined tags); clicking a tag turns Auto off and shows exactly the filled tags. Hover the status line for everything about the cell. The choice is remembered.
-- **Legend** (bottom right): long lists use two columns; click its title to fold it away (remembered).
+- **Header:** the side-panel switch, the world's name (a menu with New, Open…, Save, Save as… and Export; a dot marks unsaved changes), Save, Undo and Redo; **search** (`Ctrl+K`); *Edit map*, *Overrides* (with the number of edits), the **Generate** button, help (`?`) and settings.
+- **Generate** runs everything up to the end of the first stage that isn't done. Its menu runs up to any stage, generates everything, or clears stale results.
+- **Search** finds settings, map layers, steps, tools, actions and, once Stage 2 has run, states and nations. A setting opens in its card, a tool is selected, and a place is shown on the map.
+- **Side panel** (left, `\` hides it): a tab per stage, marked done, stale or live, and the stage's steps as cards. A card has its settings in named groups, its results and a *Run* button. *?* beside a setting explains it; a dot and a reset arrow mark a setting that differs from its default. Opening a card switches to its map layer and its tools.
+- **Map controls** (top right): the layer list by group (layers not generated yet are dimmed), *Globe* / *Flat*, *Show*, the months for monthly layers, and the legend (click its title to fold it away; remembered). A layer that is not generated yet offers to run its step.
+- ***Show*** holds the overlays Rivers, Borders, Wind, Plate motion, Pins and Latitudes, and raised relief on the globe. *Latitudes* draws reference lines: the equator (solid) and 30° and 60° north and south (dashed), under every other overlay; it is on by default and the choice is remembered.
+- **Tools** (top left): the open step's tools with their shortcuts, and the settings of the chosen tool below them.
+- **Place details:** click a place with *Navigate* to pin everything known about it; the card follows runs, edits, live steps and the chosen month. `Esc` closes it.
+- **Step by step** (side panel, Stages 3 and 4; the other view, *Settings and results*, has the card): see [steering.md](steering.md). In Stage 4 it shows the current time and step length, stops before an institution is born to let you pick its birthplace among the gold-starred candidates (or *Let chance decide*; turn off *Ask me where institutions are born* to let chance always decide), and lists institutions, empires and tags in the World tab. In the Steer tab, *Pick* fills in a province, state, region, nation or culture from a click on the map.
+- **Status line** (bottom): what is under the cursor — position, elevation, plate, climate, biome, province, state, region, continent (with ids), culture, nation, railway, road, port or good harbour, airport, era, embraced institutions, and the realm and imperial territory of feudal empires. The **info tags** at its left choose which kinds are shown: *Relief*, *Climate*, *Water*, *Land*, *Province*, *Culture*, *Nation*, *Transport*. *Auto* (the default) shows what fits the current map layer (outlined tags); clicking a tag turns Auto off and shows exactly the filled tags. Hover the status line, or click the place, for everything about the cell. The choice is remembered.
+- **Progress** of a run is shown over the map, and the running step's card is outlined.
+- **Settings** (gear): dark, light or system theme (remembered), version and updates.
 
-Changing a parameter marks that step and the later ones as stale; *Auto-update* re-runs the edited step after each stroke. Map layers show the newest result that is up to date: once you re-run an early step, a stale later result (say the old eroded elevation of Hydrology after a new sketch) no longer hides it. Layers that still need a stale step's fields show a *stale* badge. To remove old results, use *Clear stale (N)* in the top bar (every result whose inputs changed) or *Clear from here* in a step card (that step and every later one). Your sketch, edits and parameters stay, and the next run rebuilds the results.
+Changing a parameter marks that step and the later ones as stale; *Auto-update* re-runs the edited step after each stroke. Map layers show the newest result that is up to date: once you re-run an early step, a stale later result (say the old eroded elevation of Hydrology after a new sketch) no longer hides it. Layers that still need a stale step's fields are marked *Stale* above the legend. To remove old results, use *Clear stale results* in the Generate menu (every result whose inputs changed) or *Clear from here* in a step card (that step and every later one). Your sketch, edits and parameters stay, and the next run rebuilds the results.
 
 ## Tools
 
 | Step | Tool (shortcut) | What it does |
 | --- | --- | --- |
-| any | Navigate (V) | Drag to rotate or pan, scroll to zoom; right-drag navigates with any tool |
+| any | Navigate (V) | Drag to rotate or pan, scroll to zoom, click to pin a place's details; right-drag navigates with any tool |
 | Sketch | Land (L), Sea (S) | Paint land or sea with a soft brush; with *Start from: My drawing*, a rough layout the generated continents follow |
 | | Mountains here (M), Erase hint | Mountain hint strokes raise ridged relief |
 | | Scatter land (N), Scatter sea, Scatter mountains | The same with a fractal edge (*Scatter* amount, *Grain* size): ragged coasts, fjords, offshore islands |
@@ -39,9 +44,9 @@ Changing a parameter marks that step and the later ones as stale; *Auto-update* 
 
 **Map editor** (*Edit map*, any step): Merge provinces (U), Merge states (drag from the one absorbed onto the absorber, even across a strait), Province → state, Grow province / Grow state, Rename province / Rename state, Paint goods (Q: a trade good, cash crop or deposit, before the culture simulation), and the culture editor's Merge cultures, Paint culture, Split by line, Rename culture and Lock / unlock.
 
-**Shortcuts:** `Ctrl+Z` / `Ctrl+Y` undo/redo, `Ctrl+S` save, `[` `]` brush size, `G` / `F` globe / flat.
+**Shortcuts:** `Ctrl+K` search, `Ctrl+S` save (`Ctrl+Shift+S` save as), `Ctrl+O` open, `Ctrl+Z` / `Ctrl+Y` undo/redo, `[` `]` brush size, `G` / `F` globe / flat, `,` `.` previous / next layer, `+` `-` `0` zoom and reset the view, `\` side panel, `V` or `Esc` back to Navigate, `?` the full list.
 
-**Continents from a drawing:** in the Continent sketch card, set *Start from* to *My drawing (procedural)* and paint a rough layout with *Land* and *Sea* (a big brush is fine; a sea stroke carves a gulf or strait). With *Auto-update* on, each stroke grows natural continents from the drawing at once: coasts with peninsulas, gulfs and islands, each landmass about as large as drawn. The drawing stays outlined in yellow on the Sketch layer. *Freedom from the drawing* sets how far coasts may stray (0 = exactly the drawing); a new seed gives other coasts on the same layout. The other bases are *Generated continents* (from the seed; strokes paint over them) and *Empty ocean* (strokes paint land exactly).
+**Continents from a drawing:** in the Continent sketch card, set *Start from* to *My rough drawing* and paint a rough layout with *Land* and *Sea* (a big brush is fine; a sea stroke carves a gulf or strait). With *Auto-update* on, each stroke grows natural continents from the drawing at once: coasts with peninsulas, gulfs and islands, each landmass about as large as drawn. The drawing stays outlined in yellow on the Sketch layer. *Freedom from the drawing* sets how far coasts may stray (0 = exactly the drawing); a new seed gives other coasts on the same layout. The other bases are *Generated continents* (from the seed; strokes paint over them) and *Empty ocean* (strokes paint land exactly).
 
 ## Map layers
 
@@ -61,8 +66,8 @@ Lists every override layer with its edit count and the step it feeds, with *Clea
 
 ## Export
 
-*Export…* writes the map package (see [export-import.md](export-import.md)), optionally cropped to a latitude band, up to 32,768 px wide.
+*Export map package…* (in the world menu) writes the map package (see [export-import.md](export-import.md)), optionally cropped to a latitude band, up to 32,768 px wide.
 
 ## Updates
 
-From 0.1.0-beta.3 the app asks GitHub for the newest release at startup. When one is out, a bar offers *Install and restart* (the installed app downloads the installer, checks its size and SHA-256 against GitHub's digest, starts it and closes; worlds and settings are kept), *What's new* and *Skip this version*. The portable copy and the browser UI offer the download page. The version button checks on demand and holds the settings (check at startup, include betas).
+From 0.1.0-beta.3 the app asks GitHub for the newest release at startup. When one is out, a bar offers *Install and restart* (the installed app downloads the installer, checks its size and SHA-256 against GitHub's digest, starts it and closes; worlds and settings are kept), *What's new* and *Skip this version*. The portable copy and the browser UI offer the download page. *Settings* checks on demand and holds the options (check at startup, include betas).

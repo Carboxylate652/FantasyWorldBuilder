@@ -336,6 +336,8 @@ impl Session {
         json!({
             "steps": self.world.status(),
             "params": self.world.params,
+            // For the UI's "changed from the default" marks and reset buttons.
+            "defaults": WorldParams::default(),
             "edits": {
                 "auto_base": e.sketch.auto_base,
                 "sketch_base": e.sketch.base(),

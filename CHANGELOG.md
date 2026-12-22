@@ -2,12 +2,27 @@
 
 ## Unreleased
 
+**New interface**
+
+- **Less at once:** the three rows of controls are one header. The steps sit in four stage tabs, long lists of settings are grouped (the 46 of Nations in six groups), and map controls are next to the map.
+- **Settings:** a changed setting is marked and can be reset to its default, explanations open in place, and sliders no longer lose your grip while you drag.
+- **Search** (`Ctrl+K`) finds settings, map layers, steps, tools, states and nations.
+- **Place details:** click the map to pin everything known about a place. They and the status line follow a live run (the status line kept old values before).
+- **Step by step** moved from over the map into the side panel, and *Pick* fills in provinces, states, nations and cultures from a click on the map.
+- **Tools** have icons and show their shortcuts; panels over the map no longer cover each other. Progress shows over the map.
+- **Dialogs** of the app's own replace the browser's prompts, and *Open* asks before it discards unsaved changes.
+- **Light theme** (Settings: dark, light or as the system), keyboard shortcuts for the view, layers and side panel, and a list of them under `?`.
+
+**Climate**
+
 - **Winds along high ranges:** in the tropics and subtropics, low-level wind no longer comes down from a high range upwind; it turns to run along the range toward lower pressure (the low-level jet east of the Andes) under *Mountain blocking*. The western Amazon foothills get about twice the rain they had (Porto Velho 1830 → 2264 mm, real 2200), and Santa Cruz in Bolivia 118 → 408 mm (real 1300).
 - **Winter continentality reworked:** a cold dome grows as winter air crosses a continent from the open ocean (the Siberian and Canadian highs), carried by the wind onto east coasts, with a shallow inversion only in deep polar interiors. It replaces a cooling term that also warmed mid-latitude oceans and west coasts. Only broad, high ranges (the Rockies, the rim of Tibet) keep ocean air from moderating the winter; Europe's lower ranges do not. On Earth's terrain the January error falls from 4.3 to 2.9 °C (Harbin, Vladivostok, Ulaanbaatar, Astana, Chicago and Montreal much closer; Moscow -16 → -9 °C, real -6.5). Polar land with a deeply frozen year now carries an ice sheet (coastal Antarctica; on some generated worlds the cold rim of a polar continent becomes ice cap).
 - **Cooler continental summers:** up to about a fifth of the winter cold dome stays in summer, from about 30° poleward (snowmelt, wet soil and summer cloud), and over sun-heated summer land the wind carries air's temperature 700 km instead of 950. Winnipeg's July 27.3 → 20.5 °C (real 19.5), Ulaanbaatar 22.7 → 19.1 (18.0), Chicago 26.4 → 24.6 (24.0); Phoenix and Lisbon are warmer again in summer. Winters do not change.
 - **Drier interiors get their rain back:** frozen ground no longer loses the rain recycled into it, and snow held over winter comes back in the thawed months, so continental interiors keep their moisture (Omsk 257 → 458 mm, real 390; Moscow 454 → 740, real 690; Winnipeg 269 → 451, real 503). Mountains add less rain (Mexico City 2638 → 1989 mm, real 834), and trade winds that meet a high range turn poleward along it, which brings some rain back to the Chaco (Asunción 77 → 180 mm, real 1100–1400).
+- **Winter rain on humid subtropical coasts:** in winter, fronts break through the poleward side of the subtropical belt of sinking air, except over high ground, whose cold air keeps its own dry winter. Houston, Atlanta and São Paulo get their winter rain and come out humid subtropical (Cfa) instead of dry-winter (Cwa). High places such as Kabul and Lhasa are left out. Asunción, Sydney, Brisbane and Wuhan are still too dry in winter.
+- **Winter wind in the Chaco:** wind turned along a high range no longer follows a pressure difference too weak to drive a flow (as in the middle of the winter high over South America); it runs the way the belt wind leads. Asunción's June and July wind now comes from the north instead of the south, and its July is 1.5 °C warmer (11.0 → 12.5 °C, real 18). The southern subtropics are still 4–6 °C too cold in winter.
 - **Layered rain and snow** start at 40% relative humidity and reach full rate at 90% (was 55–100%).
-- On Earth's terrain at the default levels: places in the right Köppen group 70% → 78%, exact class 37% → 44%; January error 4.3 → 3.1 °C, July 3.1 °C as before; rain off by a typical factor of 1.9 → 1.7. Southern summer coasts such as Melbourne and Adelaide are too warm. Still wrong: the Chaco core (Asunción about 180 mm) and Central Asia (about two thirds of its real rain); tropical highlands such as Mexico City and the coast of Angola are too wet; New York is too cold and Seoul too warm in winter. See `doc/climate-sanity-check.md`, sections 8 to 11.
+- On Earth's terrain at the default levels: places in the right Köppen group 70% → 78%, exact class 37% → 46%; January error 4.3 → 3.1 °C, July 3.1 °C as before; rain off by a typical factor of 1.9 → 1.7. Southern summer coasts such as Melbourne and Adelaide are too warm. Still wrong: the Chaco core (Asunción about 190 mm) and Central Asia (about two thirds of its real rain); tropical highlands such as Mexico City and the coast of Angola are too wet; New York is too cold and Seoul too warm in winter. See `doc/climate-sanity-check.md`, sections 8 to 15.
 - Climate and everything after it change for the same seed.
 
 ## 0.4.0

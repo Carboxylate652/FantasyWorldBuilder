@@ -102,10 +102,26 @@ export const STAGE_ENDS = [{ stage: 1, step: 'biomes' }, { stage: 2, step: 'prov
 
 /** Index of the first Stage 2 step. */
 export const STAGE2_START = 7;
-/** Index of the first Stage 3 step. */
-export const STAGE3_START = 10;
-/** Index of the first Stage 4 step. */
-export const STAGE4_START = 11;
+
+/** The four stages: tab name, heading and the range of steps (from, to) in STEPS. */
+export const STAGES = [
+  { stage: 1, name: 'Planet', title: 'Make the planet', from: 0, to: 7 },
+  { stage: 2, name: 'States', title: 'States and provinces', from: 7, to: 10 },
+  { stage: 3, name: 'Cultures', title: 'Cultures', from: 10, to: 11 },
+  { stage: 4, name: 'Nations', title: 'Nations and history', from: 11, to: 12 },
+];
+
+/** Icon of each tool (icons.ts). */
+export const TOOL_ICONS: Record<ToolId, string> = {
+  navigate: 'hand', land: 'land', sea: 'sea', mountain: 'mountain', erase_hint: 'eraser', scatter_land: 'scatter', scatter_sea: 'scatter', scatter_mountain: 'scatter',
+  pin: 'pin', arrow: 'arrow', plate_paint: 'brush', raise: 'up', lower: 'down', smooth: 'smooth', flatten: 'flatten', old_mountain: 'oldmountain',
+  scatter_old_mountain: 'scatter', old_mountain_erase: 'eraser', biome_paint: 'brush', biome_erase: 'eraser', barrier_paint: 'wall', barrier_erase: 'eraser',
+  site_pin: 'pin', state_paint: 'grow', province_paint: 'grow', fertility_paint: 'leaf', fertility_erase: 'eraser', band_pin: 'people', band_erase: 'unpin',
+  nation_seed: 'flag', nation_seed_erase: 'unflag', attraction: 'magnet', attraction_erase: 'eraser', goods_paint: 'grain', province_merge: 'merge',
+  state_merge: 'merge', province_to_state: 'into', rename_province: 'pen', rename_state: 'pen', city_pin: 'city', city_unpin: 'unpin',
+  culture_merge: 'merge', culture_paint: 'brush', culture_split: 'line', culture_split_traits: 'split', culture_reparent: 'tree', rename_culture: 'pen',
+  culture_new_name: 'spark', culture_lock: 'lock',
+};
 /** Steps that can run step by step (live simulation, directives, AI guide). */
 export const LIVE_STEPS = ['cultures', 'nations'];
 
@@ -116,6 +132,8 @@ export type StepUI = {
   tools: ToolId[];
   params: Param[];
   blurb: string;
+  /** Longer background, folded away until asked for. */
+  more?: string;
 };
 
 const p = (group: string, key: string, label: string, min: number, max: number, step: number, hint?: string): Param => ({ group, key, label, min, max, step, hint });
@@ -311,7 +329,8 @@ export const STEPS: StepUI[] = [
   },
   {
     key: 'nations', title: 'Nations & history', layer: 'nations', tools: ['nation_seed', 'nation_seed_erase', 'city_pin', 'city_unpin'],
-    blurb: 'Polities form where people are many, then grow over the culture map: they settle empty land, fight over borders, colonise overseas and break apart along culture lines. Borders can cut through states, and colonies and exclaves are allowed. Each era opens with an institution (gunpowder, navigation, industrialisation, synthetic fertilizer, motorisation, aviation) born in a province you choose or chance picks, spreading over land, roads, railways, ports and airports; nations enter the era as most of their provinces embrace it, the rich first. Good harbours become ports in the shipping era. Tags and feudal empires shape the story. Nations tax their people to pay for armies, roads (track, paved, highway), railway lines with junctions, and airports, which bind their land together. Run it in one go, step by step with your own directives, or let an AI guide steer it toward the history you describe.',
+    blurb: 'Polities form where people are many, grow over the culture map, fight, colonise and break apart. Run it in one go, or step by step with your own directives or an AI guide.',
+    more: 'Nations settle empty land, fight over borders, colonise overseas and break apart along culture lines. Borders can cut through states, and colonies and exclaves are allowed. Each era opens with an institution (gunpowder, navigation, industrialisation, synthetic fertilizer, motorisation, aviation) born in a province you choose or chance picks, spreading over land, roads, railways, ports and airports; nations enter the era as most of their provinces embrace it, the rich first. Good harbours become ports in the shipping era. Tags and feudal empires shape the story. Nations tax their people to pay for armies, roads (track, paved, highway), railway lines with junctions, and airports, which bind their land together.',
     params: [
       p('nations', 'start_year', 'First polities (year)', -5000, 1800, 10),
       p('nations', 'start_date', 'Start date (year)', 1800, 2000, 1, 'The year the map shows: 1949 (default) for late in the second great war\'s era, 1910–1920 for an early-20th-century start.'),
@@ -319,9 +338,9 @@ export const STEPS: StepUI[] = [
       p('nations', 'initial_size', 'Their size (provinces)', 1, 50, 1),
       p('nations', 'months_per_step', 'Months per step (at first)', 1, 300, 1, 'Time is counted in whole months. Steps get shorter toward the present: finer detail where history is denser.'),
       p('nations', 'step_year_1', 'Shorter steps from (year)', -5000, 2100, 10),
-      p('nations', 'months_per_step_1', 'Months per step then', 1, 300, 1),
+      p('nations', 'months_per_step_1', 'Months per step from then', 1, 300, 1),
       p('nations', 'step_year_2', 'Shortest steps from (year)', -5000, 2100, 10),
-      p('nations', 'months_per_step_2', 'Months per step then ', 1, 300, 1),
+      p('nations', 'months_per_step_2', 'Months per step at the end', 1, 300, 1),
       p('nations', 'found_population', 'People to found a polity', 1000, 1000000, 1000),
       p('nations', 'found_rate', 'Founding chance per step', 0, 0.05, 0.0005),
       p('nations', 'expansion_rate', 'Expansion', 0, 5, 0.05, 'Expansion attempts per nation and step.'),
@@ -362,3 +381,57 @@ export const STEPS: StepUI[] = [
     ],
   },
 ];
+
+/** Parameters of the longer steps in named groups; steps not listed show one plain list. */
+export const SECTIONS: Record<string, [string, string[]][]> = {
+  planet: [
+    ['World', ['seed', 'grid_level', 'radius_km', 'ocean_fraction']],
+    ['Orbit and rotation', ['axial_tilt_deg', 'day_length_h', 'year_length_days', 'eccentricity', 'perihelion_deg']],
+    ['Sunlight and air', ['solar_constant', 'greenhouse']],
+  ],
+  relief: [
+    ['Mountains and coast', ['sketch_fidelity', 'mountain_scale', 'detail_scale', 'hotspots', 'hint_height_m', 'max_influence_km']],
+    ['Old mountains', ['old_mountains', 'old_mountain_height_m', 'old_mountain_size_km']],
+  ],
+  climate: [
+    ['Rain and wind', ['global_precip_mm', 'orographic', 'monsoon', 'thermal_wind', 'mountain_blocking', 'foehn']],
+    ['Temperature', ['lapse_rate_c_per_km', 'plateau_lapse_c_per_km', 'heat_diffusion', 'continental_cooling', 'dry_heat']],
+    ['Sea influence', ['ocean_current_c', 'maritime_reach_km', 'sea_air_blocking']],
+    ['Solver', ['climate_level', 'moisture_passes']],
+  ],
+  hydrology: [
+    ['Rivers', ['river_threshold_m3s', 'width_coeff', 'width_exponent', 'min_river_length_km', 'channel_loss']],
+    ['Erosion', ['erosion_passes', 'erosion_strength', 'thermal_passes', 'talus_m_per_km']],
+    ['Lakes and basins', ['lake_min_depth_m', 'breach_depth_m', 'open_water_evap', 'inland_sea_max_mkm2', 'lake_climate_feedback']],
+  ],
+  habitability: [
+    ['Reach of water', ['river_reach_km', 'coast_reach_km']],
+    ['Barriers', ['barrier_ridge', 'barrier_mountain', 'barrier_river', 'barrier_desert', 'barrier_ice', 'barrier_marsh']],
+    ['Border and backbone rivers', ['river_border_width_m', 'river_border_habitability', 'backbone_max_precip_mm']],
+    ['Springs and oases', ['groundwater_recharge', 'groundwater_reach_km', 'spring_flux_m3s', 'spring_max_precip_mm', 'spring_habitability']],
+  ],
+  states: [
+    ['Size', ['state_area_km2', 'min_state_area_km2', 'habitability_density', 'size_variation']],
+    ['Borders and seas', ['barrier_weight', 'sea_crossing', 'island_state_km2']],
+    ['Regions and continents', ['states_per_region', 'continent_min_mkm2']],
+  ],
+  provinces: [
+    ['Land provinces', ['province_area_km2', 'sparse_province_area_km2', 'min_province_area_km2', 'barrier_weight', 'lloyd_passes']],
+    ['Wasteland', ['wasteland_habitability', 'wasteland_elev_m', 'wasteland_area_km2']],
+    ['Seas and lakes', ['coastal_band_km', 'shelf_depth_m', 'coastal_sea_km2', 'shelf_sea_km2', 'open_sea_km2', 'lake_province_km2', 'max_strait_km']],
+  ],
+  cultures: [
+    ['Time and people', ['ticks', 'years_per_tick', 'initial_bands', 'max_bands', 'density_per_km2']],
+    ['Contact and change', ['contact_scale_km', 'homophily', 'conformity', 'drift', 'barrier_weight', 'sea_cost']],
+    ['Telling cultures apart', ['culture_resolution', 'group_resolution', 'persistence']],
+    ['Towns in dry land', ['caravan_people', 'mining_people', 'irrigation_share']],
+  ],
+  nations: [
+    ['Start and end', ['start_year', 'start_date', 'initial_nations', 'initial_size']],
+    ['Time steps', ['months_per_step', 'step_year_1', 'months_per_step_1', 'step_year_2', 'months_per_step_2']],
+    ['Growth and breakup', ['found_population', 'found_rate', 'expansion_rate', 'culture_weight', 'barrier_weight', 'reach_km', 'overseas_km', 'collapse_rate', 'assimilation']],
+    ['Eras and institutions', ['gunpowder_year', 'shipping_year', 'industrial_year', 'fertilizer_year', 'motor_year', 'air_year', 'institution_spread', 'institution_share', 'institution_candidates', 'fertilizer_boost', 'tech_lead_years', 'tech_spread']],
+    ['Money and transport', ['tax', 'road_cost', 'rail_cost', 'road_every_years', 'railway_every_years', 'transfer_km', 'railway_cities', 'port_quality', 'port_people']],
+    ['Cities and war', ['capital_pull', 'capital_years', 'station_people', 'migration', 'war_sack', 'war_devastation', 'recovery']],
+  ],
+};

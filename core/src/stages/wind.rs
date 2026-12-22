@@ -27,6 +27,8 @@
 //!   where the wind would blow away from such a range (within BARRIER_REACH_KM,
 //!   fading with distance) it turns to run along it, toward lower pressure:
 //!   the low-level jet east of the Andes instead of a rain shadow at their foot.
+//!   Where the pressure along the range is too flat to steer it (as at the
+//!   centre of a broad high), it follows the belt wind's north–south direction.
 //!   This turn is part of the synoptic wind.
 //!
 //! Winds are in m/s internally; the moisture model uses them divided by W_REF.
@@ -65,6 +67,10 @@ const BARRIER_LAT: (f64, f64) = (25.0, 35.0);
 /// Cosine between the wind and the way away from the range above which the
 /// wind counts fully as coming down from it.
 const BARRIER_AWAY: f64 = 0.7;
+/// A pressure difference along a range that would drive less than this flow
+/// (m/s, in the friction–Coriolis balance) is too weak to choose the way a
+/// turned wind runs along the range.
+const BARRIER_PUSH_MS: f64 = 0.5;
 
 fn smooth01(x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
@@ -416,8 +422,12 @@ pub fn dynamic_winds(
                         let flip = if is_trade {
                             (along.dot(nn) * g.lat[i].signum()) < 0.0
                         } else {
+                            // (Flat: a small share of the gradient, or too weak
+                            // to drive a flow of its own, as at the centre of
+                            // the broad winter high over a continent.)
                             let ga = gv.dot(along);
-                            if ga.abs() > 0.1 * gv.len() { ga < 0.0 } else { base[m][i].dot(nn) * along.dot(nn) < 0.0 }
+                            let flat = (0.1 * gv.len()).max(BARRIER_PUSH_MS * den.sqrt());
+                            if ga.abs() > flat { ga < 0.0 } else { base[m][i].dot(nn) * along.dot(nn) < 0.0 }
                         };
                         if flip {
                             along = along * -1.0;

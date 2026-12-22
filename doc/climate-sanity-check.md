@@ -627,3 +627,204 @@ The test `culture_editor_and_locks` split culture A with a line through the midp
 - **Wetter lee and interior places:** Kyiv 602 → 937 mm (real 619), Salt Lake City 838 → 1183 (410), Harbin 858 → 1079 (528).
 - **Drier places:** Jakarta 621 → 518 (1763), Windhoek 285 → 200 (355).
 - **Still too dry:** Irkutsk (135 mm against 407) and Chongqing, with their own wind and monsoon-trough deficits.
+
+## 12. Winter Rain on Humid Subtropical Coasts (`master-3sczxa`, climate model 18)
+
+**Diagnosis** (the first item of #24's follow-up). The belt of sinking subtropical air follows the rain band, so in winter it reaches far into the winter hemisphere. Where the winter wind blows toward the equator, as it does on east coasts, the belt's full strength applies. Probed monthly at level 7:
+- Asunción, May–August: sinking-air factor 0.88–0.94.
+- São Paulo and Brisbane in their winter: 0.8–0.94.
+- Wuhan, October–November: 0.93.
+- Houston in winter: 0.6–0.8.
+
+On Earth, winter fronts from the storm track break through this flank, so these coasts stay humid subtropical (Cfa). In the model, most came out with dry winters (Cwa) instead: of 13 Cfa places on land, only Tokyo and St Louis were right. #24 suggested keying the belt to the ocean-basin position. Neither of the two fields that could do that separates east from west sides: the current anomaly and the smoothed temperature gradient both overlap.
+
+**Change (`core/src/stages/climate.rs`).** In the winter hemisphere, the sinking air on the belt's poleward flank is cut by up to 70% (`WINTER_FRONT_BREAK`).
+- The cut ramps in across 8° equatorward of the belt to 2° poleward of it (22°–32° on Earth).
+- It scales with the season, using the same winter weight as the belt winds.
+- It fades out over high ground from 600 to 1,600 m, because cold plateau air builds its own winter high (dry winters on the Mexican and Tibetan plateaus, Kabul, the Highveld).
+
+Variants tried and not kept:
+- **Without the height gate:** Kabul, Lhasa and Antananarivo get worse.
+- **Gated by parched ground as well:** no gain.
+- **A 0.85 cut:** no gain over 0.7.
+
+**Results** (133 stations; the clean build reproduces the tuned run exactly at all four levels):
+
+| World / climate level | Model 17: Jan / Jul MAE, rain factor (bias), zonal rain, Köppen | Model 18 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 3.05 / 3.09 °C, x1.72 (x1.05), x1.41, 78% / 44% | 3.05 / 3.06 °C, x1.71 (x1.05), x1.41, 78% / **46%** |
+| 7 / 6 | 3.05 / 3.06 °C, x1.72 (x1.05), x1.41, 74% / 38% | 3.05 / 3.04 °C, x1.71 (x1.06), x1.40, **75% / 40%** |
+| 8 / 7 | 2.98 / 3.07 °C, x1.74 (x1.03), x1.40, 76% / 40% | 2.98 / 3.04 °C, x1.73 (x1.04), x1.40, **77% / 41%** |
+| 8 / 8 | 3.01 / 3.13 °C, x1.75 (x1.05), x1.42, 76% / 39% | 3.02 / 3.10 °C, x1.74 (x1.06), x1.42, 76% / **40%** |
+
+| Station (annual rain, mm, level 7) | Real | Model 17 | Model 18 |
+| :--- | ---: | ---: | ---: |
+| Houston | 1252 | 1385 (Cwa) | 1408 (**Cfa**) |
+| Atlanta | 1275 | 1724 (Cwa) | 1759 (**Cfa**) |
+| São Paulo | 1454 | 1789 (Cwa) | 1954 (**Cfa**) |
+| Asunción | 1278 | 180 (BWh) | 193 (BWh) |
+| Brisbane | 1110 | 2198 (Cwa) | 2262 (Cwa) |
+| Wuhan | 1292 | 922 (Cwa) | 933 (Cwa) |
+| Cairo | 41 | 198 (BWh) | 234 (BSh) |
+| Karachi | 213 | 620 (BSh) | 700 (BSh) |
+
+- **Cfa places right at level 7:** 2 → 5 of 13 (Houston, Atlanta and São Paulo join Tokyo and St Louis).
+- **Other changes by level:**
+  - Havana becomes Aw (right) at 7/6, 8/7 and 8/8.
+  - Mexico City turns Cwb → Cfb at 7/6 and 8/7, as it already was at 7/7 and 8/8.
+  - Cairo turns BWh → BSh at 7/7, 8/7 and 8/8 (it was already far too wet; at 7/6 it was BSh before).
+  - At 8/8, Karachi turns BSh → Aw (real BWh) and Chennai Aw → Am.
+- **Land shares** at level 7 are unchanged (14/27/20/24/15).
+- **Generated worlds** (seeds 1–3) move by at most 1 point in a land share.
+- **The gain is modest:** one or two more exact classes per level, and rain overall about 1% higher.
+
+Two history tests depended on details of the old seeds' histories, and their own steering or pins still work:
+- **`transport_economy_and_eras`:** on seed 23 no gunpowder-era nation now holds a good harbour, so navigation is never born and the world stays before 1500. The largest nation's `+200 years` then no longer reaches the air age. The test now leaps 200 years, or past the air age if the nation lags further behind; the `tech` directive bears any unborn institutions in its capital.
+- **`cities_rise_and_fall`:** on seed 29 the boom town peaks at 2.6 million with its pin (1.6 million without), but it is fought over around 1908 and devastated at the end. The 1.2× margin is now on its peak, and it must still end larger than without the pin.
+
+Both tests pass with the model 17 and model 18 climates.
+
+**Still wrong.**
+- **Asunción** barely changes (180 → 193 mm). Its ground is parched (dryness 0.97), its air carries little moisture, and its winter wind comes from the south. Its summer gives only about 34 mm a month (real about 150) because it is overheated (34 °C).
+- **Wuhan's January** is dry from the winter-monsoon divergence, not the subtropical belt (sinking air 0.17, 1 mm).
+- **Sydney, Brisbane and Dallas** stay Cwa, Buenos Aires Csa, and Chongqing BWh.
+- **East-coast places that were already too wet** get a little wetter: São Paulo, Brisbane, Atlanta.
+
+## 13. Overheated Chaco Summer: Diagnosis, Nothing Kept (`master-3sczxa`, climate model 18)
+
+**Question** (the second item of #24's follow-up). Asunción's January is 6.4 °C too hot and its July 7.0 °C too cold. #24 named two drivers:
+- the rough pass's dryness heats `t1`, which lowers the humidity the moisture solve sees;
+- the southern subtropics swing too far with the seasons.
+
+**Breakdown at Asunción** (level 7, sea-level °C, from a debug build that prints each term):
+
+| | Real | Without the dry-ground term | Model (dryness 0.98–1.0) |
+| :--- | ---: | ---: | ---: |
+| January | ≈28 | 30.0 | 34.8 (dry ground +7.1) |
+| July | ≈18 | 13.0 | 11.4 (dry ground −3.3) |
+
+- **The summer heat is almost all the dry-ground term.** The model gives Asunción 193 mm a year instead of about 1,280, so its ground is parched. With its real rain it would get the wet-ground −1.2 °C instead: about 28.8 °C at sea level, 28.3 °C at the station (real 28.0).
+- **Chongqing shows the same.** Without the term its July is 28.8 °C (real 28.5). The term adds 7.1 °C because the model gives it 66 mm instead of 843.
+- **So the overheated summer is a symptom of the missing rain** (#24's third item), not a fault of the temperature model.
+
+**#24's first driver does not hold.** The moisture solve's saturation uses `0.25 × t_sl + 0.75 × t_air`, and `t_air` has no dry-ground term. The rough pass's +4.2 °C at Asunción therefore raises the saturation temperature by about 1 °C, about 7% more vapour, not 2.5× less humidity. Two runs confirm it:
+- **Moisture solve without the rough-pass heat:** Asunción 193 → 215 mm, January error +6.4 → +6.2 °C.
+- **No rough-pass heat at all** (`t1` as if all ground were wet): Asunción falls to 72 mm and +8.2 °C. Its heat low helps draw in the rain it has.
+
+**#24's second driver is real, but most of it is beyond a zonal temperature profile.** At 20–40°, against all 133 places:
+
+| Summer error | Wet in the model | Dry in the model |
+| :--- | ---: | ---: |
+| Northern places | −2.0 °C (19 places) | +0.6 °C (18) |
+| Southern places | +2.1 °C (6) | +5.2 °C (10) |
+
+- **The orbit:** the all-land seasonal profile swings 5.6–5.9 °C more in the south than in the north at 10–30° (at 25°: 15.6 against 10.0 °C). All of that comes from the January perihelion; with eccentricity 0 both hemispheres match. Kepler timing (faster motion near perihelion) moves single values of the profile by at most 0.3 °C and the swings by 0.1 °C.
+- **But the orbit is not the main cause of the station errors** (level 7):
+
+| Eccentricity | Southern 10–40° summer bias | Northern summer bias | January error | Köppen exact |
+| :--- | ---: | ---: | ---: | ---: |
+| as now | +3.1 °C | −1.5 °C | 3.05 °C | 61 |
+| half | +2.6 | −0.9 | 3.16 | 57 |
+| zero | +2.3 | 0.0 | 3.30 | 53 |
+
+  Northern winters lose warmth they need, and the south stays too warm. Most of the asymmetry is geography: narrow, wet southern continents, which a zonal profile cannot see.
+- **PR #22's summer damping, extended below 30°:** not tried. Its reasons (snowmelt, wet soil, cloud) do not apply to the model's dry Chaco, and it would cool Riyadh, Timbuktu and Khartoum, already 7–9 °C too cool in July.
+
+**Other variants, not kept.**
+- **The dry-ground term scaled by continentality** (×c, and ×c² for the numbers below):
+  - Dry coasts cool: Adelaide +6.0 → +2.3 °C, Los Angeles +5.1 → +3.1, Santiago +6.7 → +4.2. The summer error falls 2.81 → 2.58 °C.
+  - But exact Köppen classes fall 61 → 57 (58 with ×c). Atlanta and Yaoundé change through their rain, and Lisbon, already 1.2 °C too cool, turns Csb.
+  - This is a question about dry coasts, not the Chaco.
+- **The winter side of the dry-ground term:**
+  - Places where it cools by 2.5 °C or more average −3.0 °C in winter (Asunción −7.0, Johannesburg −6.2, Darwin −5.1, Kunming −5.1, Mumbai −4.7), against −0.2 to −0.4 °C elsewhere.
+  - But Wuhan, Guangzhou and Riyadh, with dry, cold winter-monsoon or desert air, need it. Not changed.
+
+**Asunción's winter is also a wind error.** From May to August its model wind comes from the south (+1.4 to +2.1 m/s northward), carrying Argentine air. The real prevailing wind there is north-easterly for most of the year. Even with its real rain, its July would still be 6–7 °C too cold.
+
+**Next.** The Chaco's summer heat should go once its rain is right (#24's third item: convergence into the Chaco low). Its winter needs the northerly flow to persist.
+
+## 14. Moisture Convergence of the Low-Level Jet: Tested, Nothing Kept (`master-3sczxa`, climate model 18)
+
+**Question** (the third item of #24's follow-up). The moisture solve carries vapour as a mixing ratio: each pass, what a cell receives is divided by its air mass. So the vapour that converging air piles up is deleted, not rained out. #24 proposed raining it out where a moist low-level jet converges (the Chaco low), gated so that dry desert heat lows stay dry.
+
+**The jet in January** (level 7, from a debug build that prints each term of the budget per pass). Vapour is in the solve's units, where 1 is saturation at 0 °C (about 3.8 g/kg). Excess air is `mass − 1`: the share of a cell's air that arrives each pass beyond what leaves.
+
+| Place | Vapour | Saturation | Humidity | Convergence (×10⁻⁶) | Excess air | January rain (about, mm) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Porto Velho | 3.31 | 6.20 | 0.53 | 4.2 | 1.2% | 345 |
+| Santa Cruz | 2.63 | 7.15 | 0.37 | 0.05 | 0.4% | 57 |
+| Chaco core (22.4° S, 60.0° W) | 2.68 | 7.87 | 0.34 | 10.5 | 4.1% | 78 |
+| Asunción | 2.72 | 8.61 | 0.32 | 1.2 | 2.1% | 35 |
+| Campo Grande | 2.78 | 6.54 | 0.43 | 9.3 | 7.2% | 158 |
+| Córdoba | 2.94 | 5.88 | 0.50 | 10.0 | 5.2% | 82 |
+| Alice Springs | 2.79 | 7.55 | 0.37 | 10.6 | 4.3% | 28 |
+
+- **The jet's vapour arrives.** Asunción's air holds 82% of Porto Velho's vapour, and the jet's air changes little on the way (advection adds nothing to Asunción's budget: its upwind cells hold 2.70–2.74).
+- **Its humidity goes to heat.** Saturation rises from 6.20 to 8.61 between Porto Velho and Asunción, because the air enters the overheated Chaco (section 13). Humidity falls from 0.53 to 0.32, and rain, which grows with the square of humidity, falls with it. Asunción's rain (0.035 a pass) is fed by recycling (0.015) and land evaporation (0.018), both small because its ground is dry.
+- **Little vapour converges at Asunción.** Its convergence is 1.2 × 10⁻⁶ (#24 found 8.7 × 10⁻⁶ on an earlier model). The model's convergence peaks around it instead: in the Chaco core to the north-west, at Campo Grande to the north-east and at Córdoba to the south-west (and over central Australia). Raining out all the vapour that converging air brings to Asunción would add only about 57 mm in January.
+- **Nothing in the air tells the Chaco from a desert heat low.** Asunción and Alice Springs carry the same vapour (2.72 and 2.79) at the same humidity and air temperature (30.0 and 30.4 °C before the dry-ground term). On Earth, Asunción's January air holds about twice the vapour of Alice Springs'. In July, Riyadh (2.31), the Thar at Jacobabad (2.45) and Delhi (2.48) are alike too. Only the sinking-air factor (0 at Asunción, 0.37 at Alice Springs) and the poleward jet separate them.
+- **Most of the deficit is outside the summer.** The model gives Asunción 32–39 mm a month from November to February, 16 and 11 mm in March and April, and 2–7 mm from May to October; on Earth it rains all year. A summer convergence term cannot reach the dry season or the winter wind error (section 13).
+
+**Variants tried** (level 7). All rain out `K × (mass − 1) × vapour` on land only, × (1 − sinking air)², × (1 − 0.55 × parched ground):
+
+| Variant | Köppen group / exact | Rain factor (bias) | B land share | Asunción (mm) |
+| :--- | ---: | ---: | ---: | ---: |
+| Model 18 | 78% / 46% | x1.71 (x1.05) | 27 | 193 |
+| K = 1 | 77% / 44% | x1.73 (x1.22) | 23 | 296 |
+| K = 2 | 76% / 40% | x1.78 (x1.34) | 20 | 399 |
+| K = 1, warm air only (15–25 °C), not over cold coasts | 77% / 44% | x1.70 (x1.10) | 24 | 270 |
+| K = 1.5, as above, humid inflow only (0.30–0.50) | 77% / 44% | x1.71 (x1.11) | 25 | 243 |
+| K = 3, as above, poleward jet only (0.2–0.45) | 78% / 44% | x1.72 (x1.08) | 26 | 296 |
+| K = 3, as above with the jet, inland air only (maritime share 0.2–0.4) | 78% / 45% | x1.70 (x1.06) | 26 | 272 |
+| A second full pass, with soil water, dryness and temperatures from the first | 76% / 46% | x1.75 (x1.01) | 29 | 135 |
+
+- **Every convergence variant loses exact classes at level 7** and shrinks the dry (B) land share further from Earth's 30%.
+- **At the jet's exit it does what it should** (warm-air variant, January): the Chaco core 78 → 177 mm, Campo Grande 158 → 221, Córdoba 82 → 127, Asunción only 35 → 62.
+- **Better** (warm-air variant, annual): Alice Springs 94 → 202 mm (real 280), Delhi 122 → 200 (800), Chongqing 66 → 147 (1,100), Córdoba 585 → 722 (800), Kisangani 943 → 1,236 (1,700), Mumbai 1,349 → 1,731 (2,200).
+- **Worse:** Luanda 1,846 → 2,706 mm (real 400), Brisbane 2,262 → 3,054 (1,100), Mogadishu 2,013 → 2,577 (430), Karachi 700 → 822 (200), Niamey 551 → 661 (550), Riyadh 97 → 122 (100). Kabul, Yaoundé and Atlanta lose their exact class.
+- **Without the warmth and cold-coast gates,** air that slows at coasts and over rough ground "converges" too, without rising deep: Lima 565 → 1,488 mm (real 10), Phoenix 442 → 921 (200).
+- **At 8/8** (model 18: 76% / 40%, x1.74, B 25, Asunción 304 mm): the warm-air variant scores 77% / 41% but rain bias x1.06 → x1.13, B 21, and Córdoba 909 → 1,723 mm (real 800); the jet-and-inland variant gives 76% / 40%, x1.72, B 24, and Asunción only 324 mm.
+- **The second full pass** makes Asunción drier, not wetter, and doubles the climate step (22 → 44 s at level 7). The Chaco's dryness is the full solve's own balance, not left over from the rough pass.
+
+**Conclusion.** In a single-layer solve, the Chaco low and a desert heat low have the same vapour, temperature and convergence, so rain from convergence cannot be added to one without the other. What keeps the Chaco dry is low humidity along the whole jet as it enters the hot interior, dry soil all year, and the southerly winter wind, not the deleted convergence. #24's two-layer option (a moist boundary layer under the free air, with deep convection only where the boundary layer's moist static energy beats the free air's) is the way to tell them apart. Within the current solve, the next lever is the winter northerly flow (section 13).
+
+## 15. Asunción's Winter Wind (`master-3sczxa`, climate model 19)
+
+**Diagnosis** (section 13: from May to August Asunción's wind blows from the south). A debug build printed each term of the wind solve at Asunción in July (level 7):
+- The belt wind is a west-north-westerly (2.65 m/s east, 0.53 m/s south) coming off the Andes. The thermal wind adds 0.6 m/s northward.
+- Section 8's turn runs wind that comes down from a high range along the range, toward lower pressure. Asunción lies in the middle of the model's winter high over the continent. Its July air in the wind solve is 9.5 °C below the zonal mean, so the pressure there is about 4 hPa above it and nearly level.
+- Along the range, pressure falls northward by only about 0.15 hPa per 1,000 km. That was still more than a tenth of the (tiny) total gradient, so it counted, and the wind turned north: a southerly of 2.1 m/s, carrying Argentine air.
+- With so weak a push, the turn should follow the belt wind's north–south direction, as section 8 intended for flat pressure. At Asunción in winter that direction is poleward: a northerly.
+
+**Change (`core/src/stages/wind.rs`).** The pressure along a range now steers the turn only if it would drive at least 0.5 m/s of flow in the solver's own friction–Coriolis balance (`BARRIER_PUSH_MS`), besides being a tenth of the gradient as before. A weaker push counts as flat.
+- **The speed form** sets the bar at about 0.15 hPa per 1,000 km near the equator, where even weak gradients drive the flow, and about 0.4 hPa at 25°. At level 7 it reverses the turn on about 2,100 strongly turned land cells and months, most in the Amazon, India and around Asunción. Even so, only Asunción and Houston change by 0.3 °C or more.
+- **A fixed gradient bar** of 0.7 hPa per 1,000 km reversed the turn on 5,200 such cells and months.
+- **0.75 and 1.0 m/s** also turn August northerly and help São Paulo's July (−4.1 → −2.8 °C at 1.0 m/s), but cost exact classes: Yaoundé (Aw → Am, on a 2% rain change), and São Paulo turns Cwa at 1.0 m/s.
+- **Turning every westerly that comes off a range poleward** (a lee-trough rule) made Houston's January 7.9 °C too warm (Aw).
+
+**Results** (133 stations; the clean build reproduces the tuned run exactly):
+
+| World / climate level | Model 18: Jan / Jul MAE, rain factor (bias), zonal rain, Köppen | Model 19 |
+| :--- | ---: | ---: |
+| 7 / 7 (default) | 3.05 / 3.06 °C, x1.71 (x1.05), x1.41, 78% / 46% | 3.06 / 3.05 °C, x1.71 (x1.05), x1.40, 78% / 46% |
+| 7 / 6 | 3.05 / 3.04 °C, x1.71 (x1.06), x1.40, 75% / 40% | 3.06 / 3.03 °C, x1.71 (x1.06), x1.40, 75% / **41%** |
+| 8 / 7 | 2.98 / 3.04 °C, x1.73 (x1.04), x1.40, 77% / 41% | 2.98 / 3.03 °C, x1.73 (x1.03), x1.40, 77% / **42%** |
+| 8 / 8 | 3.02 / 3.10 °C, x1.74 (x1.06), x1.42, 76% / 40% | 3.02 / 3.09 °C, x1.74 (x1.05), x1.42, 76% / 40% |
+
+| Asunción, level 7 | May | June | July | August |
+| :--- | ---: | ---: | ---: | ---: |
+| Northward wind, model 18 (m/s) | +1.9 | +1.4 | +2.1 | +1.4 |
+| Northward wind, model 19 (m/s) | +2.0 | **−1.1** | **−2.1** | +1.5 |
+| Temperature, model 18 / 19 (°C; real ≈ 18 in July) | 17.2 / 17.3 | 12.1 / 13.2 | 11.0 / 12.5 | 13.7 / 14.5 |
+
+- **Asunción's July error** shrinks at every level: −7.0 → −5.5 °C (7/7), −6.7 → −5.4 (7/6), −6.5 → −5.5 (8/7), −6.7 → −5.2 (8/8). Its rain rises a little: 193 → 204 mm at level 7 (July 4 → 12 mm).
+- **Mexico City** becomes Cwb (right) at 7/6 and 8/7.
+- **Other changes of 0.3 °C or more:** Houston's January +1.4 → +1.9 °C (+1.5 → +2.2 at 8/8). At 8/8 also Riyadh's July −11.1 → −11.8 and São Paulo's July −4.2 → −3.6.
+- **Land shares** are unchanged at all four levels. **Generated worlds** (seeds 1–3) move by at most 1 point (seed 2: A 21 → 20).
+
+**Still wrong.**
+- **The northerly brings cold air too.** The model's southern subtropics are too cold in winter across the board (July errors at level 7: Brasília −6.4 °C, Johannesburg −6.2, Windhoek −6.0, Asunción −5.5, Buenos Aires −5.2, Darwin −5.1, São Paulo −4.0). At Asunción, the July local balance is the band's 23.6 °C, a continental anomaly of −7.5 (the all-land July anomaly of −8.4 at 25° S, at continentality 0.84), dry ground −2.9 (dryness 0.8), the sea-current offset −0.7 and a slight cold dome (−0.2). That gives 12.4 °C before the wind carries it. The continental anomaly is the winter side of section 13's southern swing.
+- **May and August stay southerly.** In August the push along the range is above the bar (it turns at 0.75 m/s). That push comes from the model's cold winter high, so it should weaken once the cold is fixed.
+- **Asunción's rain** is still about a seventh of its real total (204 mm).
+
+**Next.** Asunción's winter now needs the southern subtropics' winter cold fixed. That is the temperature model's southern swing (section 13), not the wind.

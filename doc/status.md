@@ -1,6 +1,6 @@
 # Status: what is implemented and what is not
 
-Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.md`). Last updated after 0.4.0 (climate model 17 on `master-3sczxa`).
+Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.md`). Last updated after 0.4.0 (climate model 19 on `master-3sczxa`).
 
 ## Roadmap milestones
 
@@ -22,7 +22,7 @@ Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.
 - **Cultures:** split by picking provinces (paint into the culture instead, or split by a loop); merge as siblings under one group (a merge joins one culture into another).
 - **Nations:** paint ownership, merge, release a nation, recolour, lock. (Founding, unions, treaties, renames, capital moves, feudal empires and tags exist as directives in a live run.)
 - **Railways:** add/move/delete stations, draw/reroute/delete lines, set opening years, lock lines. (A `railway` directive builds a line in a live run.) Roads and airports have no editor either (directives only).
-- **Continue sim** from an edited state, and an inspector panel for the hovered province.
+- **Continue sim** from an edited state, and editing a province in the place details card (it only shows them).
 
 ### Simulation
 - Stage 3 band state is not carried into Stage 4; nations work on province populations and culture shares.
@@ -43,7 +43,7 @@ Measured against the roadmap in the proposal (`Fantasy World Maker — Proposal.
 
 ## Known limitations
 
-- **Climate** is plausible, not exact. On NOAA ETOPO terrain: January off by 3.1 °C and July by 3.1 °C on average, annual rain by a typical factor of 1.7. Delhi, the Chaco and the Horn of Africa are wrong (winds are turned along ranges but do not converge, so there are no real low-level jets; the Chaco core gets about a sixth of its rain), Central Asia gets about two thirds of its rain, tropical highlands such as Mexico City are too wet, Arabian summers too cool; New York and Tashkent winters too cold, Seoul and Kazakh winters too mild, southern summer coasts such as Melbourne too warm.
+- **Climate** is plausible, not exact. On NOAA ETOPO terrain: January off by 3.1 °C and July by 3.1 °C on average, annual rain by a typical factor of 1.7. Delhi, the Chaco and the Horn of Africa are wrong. The Chaco core gets about a sixth of its rain: the Andes jet reaches it, but its air there is no moister than a desert heat low's, so the single-layer moisture solve cannot rain out its convergence without wetting deserts (`climate-sanity-check.md` sections 13 and 14). Central Asia gets about two thirds of its rain, tropical highlands such as Mexico City are too wet, Arabian summers too cool; most humid subtropical places still come out with dry winters (Wuhan, Sydney, Brisbane, Dallas); New York and Tashkent winters too cold, Seoul and Kazakh winters too mild, southern summer coasts such as Melbourne too warm, and southern subtropical winters 4–6 °C too cold (Brasília, Johannesburg, Windhoek, Asunción, Buenos Aires).
 - **Plates** move randomly unless pinned with arrows, so some seeds have few collision ranges.
 - **Grid level 7** gives fertile provinces only a few cells; use level 8 (default) or 9 for province maps.
 - **Export** takes about 28 s and ~800 MB peak at 8192 × 4096 with the province clean-up; a handful of island provinces stay in several pieces (cut by a channel in the heightmap).
